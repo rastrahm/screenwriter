@@ -9,7 +9,7 @@ La IA permanece optativa en todas las fases.
 | 0 | Instalación de Rust | Toolchain estable, crate, `cargo build` | Hecha |
 | 1 | Cimientos | Config, errores, perfil vacío, arranque | Hecha |
 | 2 | Panel | Ventana y cuadrícula sin reconocer | Hecha |
-| 3 | Tinta | Trazos de lápiz y ratón | Pendiente |
+| 3 | Tinta | Trazos de lápiz y ratón | Hecha |
 | 4 | Entrenamiento | Muestras y guardado atómico | Pendiente |
 | 5 | Reconocimiento | Motor local de trazos y candidatos | Pendiente |
 | 6 | Inyección | Enter hacia la app destino en X11 | Pendiente |
@@ -91,6 +91,29 @@ Tinta (fase 3), reconocimiento, inyección, FIFO e IBus.
 ## Fase 3 — Tinta
 
 Captura de puntos, presión, rechazo de hover y toques accidentales.
+
+### Entregables
+
+- Módulos `ink` y `tablet`
+- Cada celda guarda trazos con `x`, `y`, presión, inclinación y tiempo
+- El ratón pinta si `tablet.allow_mouse`
+- El lápiz se lee por GTK si llega como `Pen`; si X11 no lo entrega, por evdev
+- Hover no pinta (`ink.hover_draws = false`)
+- Toques cortos se descartan (`E-TIN-03`)
+- El trazo pertenece a la celda donde empezó
+- IA sigue apagada
+
+### Criterios de aceptación
+
+1. Un arrastre de ratón deja tinta visible en la celda de origen.
+2. Un clic corto no deja trazo y avisa `E-TIN-03`.
+3. Mover el puntero sin botón no pinta.
+4. Si hay tableta de lápiz, el panel la abre por evdev y muestra su nombre.
+5. `cargo test`, `cargo fmt --check` y `cargo clippy --all-targets -- -D warnings` pasan.
+
+### Fuera de esta fase
+
+Entrenamiento (fase 4), reconocimiento (fase 5), inyección, FIFO e IBus.
 
 ## Fase 4 — Entrenamiento
 

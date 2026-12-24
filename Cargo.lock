@@ -593,6 +593,7 @@ version = "0.1.0"
 dependencies = [
  "gdk4-x11",
  "gtk4",
+ "libc",
  "serde",
  "tempfile",
  "thiserror",

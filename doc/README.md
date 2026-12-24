@@ -34,4 +34,4 @@ La IA es **optativa**. El camino crítico (trazo → carácter → inyección) f
 
 ## Estado actual
 
-Fase 2 deja el panel GTK4 always-on-top, sin robar el foco, con la cuadrícula vacía. La tinta llega en la fase 3.
+Fase 3 deja la captura de tinta: puntos, presión, rechazo de hover y de toques accidentales. El entrenamiento llega en la fase 4.

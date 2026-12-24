@@ -17,7 +17,7 @@ fn help_no_exige_display() {
         .unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("fase 2"));
+    assert!(stdout.contains("fase 3"));
 }
 
 #[test]
@@ -50,7 +50,7 @@ fn primer_arranque_escribe_config_y_avisa_perfil() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Fase 2: panel listo."));
+    assert!(stdout.contains("Fase 3: tinta lista."));
     assert!(stdout.contains("IA: apagada"));
     assert!(stdout.contains("E-PER-01"));
     let config = tmp.path().join("config/config.toml");

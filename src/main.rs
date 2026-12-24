@@ -1,4 +1,4 @@
-//! ScreenWriter — fase 2: cimientos y panel con cuadrícula vacía.
+//! ScreenWriter — fase 3: panel con captura de tinta.
 
 use std::env;
 use std::process::ExitCode;
@@ -83,7 +83,7 @@ fn print_help() {
     println!(
         "\
 {name} {version}
-Panel de escritura a mano (fase 2: cuadrícula vacía).
+Panel de escritura a mano (fase 3: captura de tinta).
 
 Uso:
   screenwriter [--help | --version | --headless]

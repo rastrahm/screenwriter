@@ -4,7 +4,7 @@ Uno de los programas que más he extrañado es [CellWriter](https://github.com/r
 
 ## Estado
 
-Fase 2: el programa abre un panel always-on-top con la cuadrícula vacía. Todavía no captura tinta ni reconoce caracteres.
+Fase 3: el panel captura tinta de ratón y lápiz. Todavía no reconoce caracteres.
 
 ## Compilar
 
