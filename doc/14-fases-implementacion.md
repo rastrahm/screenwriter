@@ -1,0 +1,86 @@
+# Fases de implementación
+
+Las fases de producto siguen siendo A → D → E ([01-ruta.md](01-ruta.md), [12-fases.md](12-fases.md)). Aquí se parte el trabajo de código en entregas cortas.
+
+La IA permanece optativa en todas las fases.
+
+| Fase | Nombre | Qué deja listo | Estado |
+|---|---|---|---|
+| 0 | Instalación de Rust | Toolchain estable, crate, `cargo build` | Hecha |
+| 1 | Cimientos | Config, errores, perfil vacío, arranque | Pendiente |
+| 2 | Panel | Ventana y cuadrícula sin reconocer | Pendiente |
+| 3 | Tinta | Trazos de lápiz y ratón | Pendiente |
+| 4 | Entrenamiento | Muestras y guardado atómico | Pendiente |
+| 5 | Reconocimiento | Motor local de trazos y candidatos | Pendiente |
+| 6 | Inyección | Enter hacia la app destino en X11 | Pendiente |
+| 7 | Control | FIFO e instancia única | Pendiente |
+| 8 | Hueco de IA | `NullAiAssist`; la escritura no depende de Ollama | Pendiente |
+| 9 | Fase D | IA optativa, modo texto | Pendiente |
+| 10 | Fase E | Motor IBus y respaldo autónomo | Pendiente |
+
+Las fases 1 a 8 cierran el producto A. La 9 cierra D. La 10 cierra E.
+
+## Fase 0 — Instalación de Rust
+
+### Objetivo
+
+Dejar un crate `screenwriter` que compile con la toolchain estable fijada en el repositorio.
+
+### Entregables
+
+- `rust-toolchain.toml` (canal `stable`, `rustfmt`, `clippy`)
+- `Cargo.toml` / `Cargo.lock`
+- `src/main.rs` mínimo
+- `rustfmt.toml`
+- Instrucciones de comprobación
+
+### Criterios de aceptación
+
+1. `cargo build` termina bien usando la toolchain del proyecto.
+2. `cargo run` informa nombre y versión.
+3. `cargo fmt --check` y `cargo clippy --all-targets -- -D warnings` pasan.
+4. El binario **no** abre todavía el panel ni carga GTK.
+
+### Fuera de esta fase
+
+Ventana, tinta, reconocimiento, inyección, Ollama e IBus.
+
+## Fase 1 — Cimientos
+
+Config TOML, códigos de error, rutas XDG, perfil vacío, proceso que arranca y sale con mensajes claros (E-ARR-*).
+
+## Fase 2 — Panel
+
+Ventana always-on-top que no roba el foco; cuadrícula vacía.
+
+## Fase 3 — Tinta
+
+Captura de puntos, presión, rechazo de hover y toques accidentales.
+
+## Fase 4 — Entrenamiento
+
+Modo tren, muestras por carácter, guardado atómico y `.bak`.
+
+## Fase 5 — Reconocimiento
+
+Trait `Recognizer`, motor de trazos, candidatos y celdas dudosas.
+
+## Fase 6 — Inyección
+
+`TextSink` y Enter en X11, con Unicode (`ñ`, `¿`).
+
+## Fase 7 — Control
+
+Instancia única y FIFO `S`/`H`/`T`.
+
+## Fase 8 — Hueco de IA
+
+Trait `AiAssist` con implementación nula. Cierra la fase de producto A.
+
+## Fase 9 — IA optativa
+
+Ollama en modo texto, propuesta visible, degradación a texto local.
+
+## Fase 10 — IBus
+
+Motor `screenwriter`, commit y respaldo al panel autónomo.
