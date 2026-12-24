@@ -1,12 +1,18 @@
-//! Cuadrícula de escritura. Cada celda guarda la tinta de la fase 3.
+//! Cuadrícula de escritura. Cada celda guarda tinta y el resultado del reconocedor.
 
 use crate::config::GridConfig;
 use crate::ink::Stroke;
+use crate::recognize::{Candidate, Recognition};
 
-/// Celda con los trazos capturados. El carácter llega en la fase 5.
+/// Celda con trazos, carácter propuesto y candidatos.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Cell {
     pub strokes: Vec<Stroke>,
+    pub recognized: Option<char>,
+    pub candidates: Vec<Candidate>,
+    pub confidence: u32,
+    pub strength: u32,
+    pub doubtful: bool,
 }
 
 /// Rejilla de escritura.
@@ -86,17 +92,70 @@ impl Grid {
         (x0, y0, x0 + size, y0 + size)
     }
 
+    pub fn cell_mut(&mut self, index: usize) -> Option<&mut Cell> {
+        self.cells.get_mut(index)
+    }
+
     pub fn clear_cell(&mut self, index: usize) {
         if let Some(cell) = self.cells.get_mut(index) {
-            cell.strokes.clear();
+            cell.clear();
         }
     }
 
     pub fn take_strokes(&mut self, index: usize) -> Vec<Stroke> {
         self.cells
             .get_mut(index)
-            .map(|cell| std::mem::take(&mut cell.strokes))
+            .map(|cell| {
+                cell.clear_recognition();
+                std::mem::take(&mut cell.strokes)
+            })
             .unwrap_or_default()
+    }
+
+    /// Aplica el resultado del reconocedor a la celda.
+    pub fn apply_recognition(&mut self, index: usize, result: Recognition) {
+        if let Some(cell) = self.cells.get_mut(index) {
+            cell.recognized = result.best;
+            cell.candidates = result.candidates;
+            cell.confidence = result.confidence;
+            cell.strength = result.strength;
+            cell.doubtful = result.doubtful;
+        }
+    }
+
+    /// El usuario elige un candidato. `false` si ya no está en la lista.
+    pub fn choose_candidate(&mut self, index: usize, ch: char) -> bool {
+        let Some(cell) = self.cells.get_mut(index) else {
+            return false;
+        };
+        if cell.candidates.iter().any(|candidate| candidate.ch == ch) || cell.recognized == Some(ch)
+        {
+            cell.recognized = Some(ch);
+            cell.doubtful = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Texto de las celdas ya reconocidas, en orden de lectura.
+    pub fn text(&self) -> String {
+        self.cells
+            .iter()
+            .filter_map(|cell| cell.recognized)
+            .collect()
+    }
+
+    pub fn doubtful_count(&self) -> usize {
+        self.cells.iter().filter(|cell| cell.doubtful).count()
+    }
+
+    /// Carácter reconocido de la celda anterior, para el contexto.
+    pub fn prev_recognized(&self, index: usize) -> Option<char> {
+        index
+            .checked_sub(1)
+            .and_then(|prev| self.cells.get(prev))
+            .and_then(|cell| cell.recognized)
     }
 
     /// Guarda el trazo en la celda. `false` si se alcanzó el tope.
@@ -108,8 +167,28 @@ impl Grid {
             return false;
         }
         cell.strokes.push(stroke);
+        cell.clear_recognition();
         self.cursor = index;
         true
+    }
+}
+
+impl Cell {
+    pub fn clear(&mut self) {
+        self.strokes.clear();
+        self.clear_recognition();
+    }
+
+    pub fn clear_recognition(&mut self) {
+        self.recognized = None;
+        self.candidates.clear();
+        self.confidence = 0;
+        self.strength = 0;
+        self.doubtful = false;
+    }
+
+    pub fn has_ink(&self) -> bool {
+        !self.strokes.is_empty()
     }
 }
 
@@ -151,5 +230,36 @@ mod tests {
         assert!(grid.push_stroke(0, stroke.clone(), 1));
         assert!(!grid.push_stroke(0, stroke, 1));
         assert_eq!(grid.cell(0).unwrap().strokes.len(), 1);
+    }
+
+    #[test]
+    fn elegir_candidato_confirma_la_celda() {
+        let mut grid = Grid::new(2, 12, 48);
+        grid.apply_recognition(
+            0,
+            crate::recognize::Recognition {
+                best: Some('o'),
+                candidates: vec![
+                    crate::recognize::Candidate {
+                        ch: 'o',
+                        confidence: 70,
+                    },
+                    crate::recognize::Candidate {
+                        ch: 'a',
+                        confidence: 62,
+                    },
+                ],
+                confidence: 70,
+                strength: 8,
+                doubtful: true,
+                empty_profile: false,
+            },
+        );
+        assert!(grid.cell(0).unwrap().doubtful);
+        assert!(grid.choose_candidate(0, 'a'));
+        assert_eq!(grid.cell(0).unwrap().recognized, Some('a'));
+        assert!(!grid.cell(0).unwrap().doubtful);
+        assert_eq!(grid.text(), "a");
+        assert!(!grid.choose_candidate(0, 'z'));
     }
 }

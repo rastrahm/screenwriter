@@ -1,4 +1,4 @@
-//! Panel GTK4: ventana always-on-top, sin robar el foco, tinta y entrenamiento.
+//! Panel GTK4: ventana always-on-top, sin robar el foco, tinta, entrenamiento y reconocimiento.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -18,6 +18,7 @@ use crate::error::{Error, ErrorCode};
 use crate::grid::Grid;
 use crate::ink::{InkCollector, Point, PointerKind, Stroke, StrokeEnd};
 use crate::profile;
+use crate::recognize::{RecognizeInput, Recognizer, StrokeRecognizer};
 use crate::tablet::{self, TabletSample};
 use crate::train::{TrainError, Trainer};
 
@@ -28,7 +29,10 @@ struct PanelUi {
     grid: RefCell<Grid>,
     ink: RefCell<InkCollector>,
     trainer: RefCell<Trainer>,
+    recognizer: StrokeRecognizer,
     train_mode: Cell<bool>,
+    recognize_token: Cell<u64>,
+    pending_cell: Cell<Option<usize>>,
     config: Config,
     profile_path: PathBuf,
     backup_path: PathBuf,
@@ -40,10 +44,11 @@ struct PanelUi {
     started: Instant,
     notice: RefCell<String>,
     tablet_contact: Cell<bool>,
+    tablet_open: Cell<bool>,
     closing: Cell<bool>,
 }
 
-/// Abre el panel y entra en el bucle GTK. Todavía no reconoce tinta.
+/// Abre el panel y entra en el bucle GTK.
 pub fn run(report: BootReport) -> Result<(), Error> {
     let app = gtk::Application::builder()
         .application_id(APP_ID)
@@ -117,12 +122,16 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
         report.profile.profile.clone(),
         &report.config.recognize.charset,
         &report.config.train,
+        report.config.recognize.samples_max,
     );
     let ui = Rc::new(PanelUi {
         grid: RefCell::new(grid),
         ink: RefCell::new(InkCollector::from_config(&report.config.ink)),
         trainer: RefCell::new(trainer),
+        recognizer: StrokeRecognizer::from_config(&report.config.recognize),
         train_mode: Cell::new(start_train),
+        recognize_token: Cell::new(0),
+        pending_cell: Cell::new(None),
         config: report.config.clone(),
         profile_path: report.paths.profile_file.clone(),
         backup_path: report.paths.profile_backup.clone(),
@@ -134,6 +143,7 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
         started: Instant::now(),
         notice: RefCell::new("lista".into()),
         tablet_contact: Cell::new(false),
+        tablet_open: Cell::new(false),
         closing: Cell::new(false),
     });
     build_train_controls(&ui);
@@ -147,6 +157,7 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
     });
 
     bind_pointer_input(&area, Rc::clone(&ui));
+    bind_candidate_menu(&area, Rc::clone(&ui));
     start_tablet_reader(Rc::clone(&ui));
 
     let hints = report.config.window.clone();
@@ -227,6 +238,9 @@ fn bind_pointer_input(area: &gtk::DrawingArea, ui: Rc<PanelUi>) {
     stylus.connect_proximity({
         let ui = Rc::clone(&ui);
         move |gesture, _x, _y| {
+            if ui.tablet_open.get() {
+                return;
+            }
             if stylus_from_pen(gesture) {
                 ui.ink.borrow_mut().set_pen_proximity(true);
             }
@@ -235,14 +249,14 @@ fn bind_pointer_input(area: &gtk::DrawingArea, ui: Rc<PanelUi>) {
     stylus.connect_down({
         let ui = Rc::clone(&ui);
         move |gesture, x, y| {
-            if ui.tablet_contact.get() || !stylus_from_pen(gesture) {
+            if ui.tablet_open.get() || ui.tablet_contact.get() || !stylus_from_pen(gesture) {
                 return;
             }
             begin_stroke(
                 &ui,
                 x,
                 y,
-                stylus_point(gesture, &ui, x, y),
+                stylus_point(&ui, gesture, x, y),
                 PointerKind::Pen,
             );
         }
@@ -250,13 +264,13 @@ fn bind_pointer_input(area: &gtk::DrawingArea, ui: Rc<PanelUi>) {
     stylus.connect_motion({
         let ui = Rc::clone(&ui);
         move |gesture, x, y| {
-            if ui.tablet_contact.get() || !stylus_from_pen(gesture) {
+            if ui.tablet_open.get() || ui.tablet_contact.get() || !stylus_from_pen(gesture) {
                 return;
             }
             if ui.ink.borrow().current_stroke().is_some() {
                 ui.ink
                     .borrow_mut()
-                    .on_move(stylus_point(gesture, &ui, x, y));
+                    .on_move(stylus_point(&ui, gesture, x, y));
                 ui.area.queue_draw();
             } else {
                 ui.ink.borrow_mut().on_hover();
@@ -266,7 +280,7 @@ fn bind_pointer_input(area: &gtk::DrawingArea, ui: Rc<PanelUi>) {
     stylus.connect_up({
         let ui = Rc::clone(&ui);
         move |gesture, _x, _y| {
-            if ui.tablet_contact.get() || !stylus_from_pen(gesture) {
+            if ui.tablet_open.get() || ui.tablet_contact.get() || !stylus_from_pen(gesture) {
                 return;
             }
             finish_stroke(&ui);
@@ -278,6 +292,9 @@ fn bind_pointer_input(area: &gtk::DrawingArea, ui: Rc<PanelUi>) {
     drag.connect_drag_begin({
         let ui = Rc::clone(&ui);
         move |gesture, x, y| {
+            if gtk_drag_blocked(&ui) || drag_from_tablet(gesture) {
+                return;
+            }
             let kind = pointer_kind(gesture);
             begin_stroke(&ui, x, y, mouse_point(&ui, x, y), kind);
         }
@@ -285,6 +302,9 @@ fn bind_pointer_input(area: &gtk::DrawingArea, ui: Rc<PanelUi>) {
     drag.connect_drag_update({
         let ui = Rc::clone(&ui);
         move |gesture, offset_x, offset_y| {
+            if gtk_drag_blocked(&ui) || drag_from_tablet(gesture) {
+                return;
+            }
             let Some((start_x, start_y)) = gesture.start_point() else {
                 return;
             };
@@ -300,7 +320,10 @@ fn bind_pointer_input(area: &gtk::DrawingArea, ui: Rc<PanelUi>) {
     });
     drag.connect_drag_end({
         let ui = Rc::clone(&ui);
-        move |_gesture, _x, _y| {
+        move |gesture, _x, _y| {
+            if gtk_drag_blocked(&ui) || drag_from_tablet(gesture) {
+                return;
+            }
             finish_stroke(&ui);
         }
     });
@@ -310,7 +333,7 @@ fn bind_pointer_input(area: &gtk::DrawingArea, ui: Rc<PanelUi>) {
     motion.connect_leave({
         let ui = Rc::clone(&ui);
         move |_controller| {
-            if !ui.tablet_contact.get() {
+            if !ui.tablet_open.get() && !ui.tablet_contact.get() {
                 ui.ink.borrow_mut().set_pen_proximity(false);
             }
         }
@@ -323,6 +346,7 @@ fn start_tablet_reader(ui: Rc<PanelUi>) {
         set_notice(&ui, "E-TIN-01: sin tableta; se usa el ratón");
         return;
     };
+    ui.tablet_open.set(true);
     set_notice(&ui, &format!("tableta {}", device.name));
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -343,7 +367,7 @@ fn start_tablet_reader(ui: Rc<PanelUi>) {
     });
 }
 
-fn handle_tablet_sample(ui: &PanelUi, sample: TabletSample) {
+fn handle_tablet_sample(ui: &Rc<PanelUi>, sample: TabletSample) {
     ui.ink.borrow_mut().set_pen_proximity(sample.proximity);
     let Some(widget) = tablet_widget_point(ui, sample) else {
         if !sample.proximity {
@@ -363,10 +387,19 @@ fn handle_tablet_sample(ui: &PanelUi, sample: TabletSample) {
     }
 
     if sample.contact {
+        if !point_in_area(ui, widget.0, widget.1) {
+            if ui.tablet_contact.get() {
+                ui.tablet_contact.set(false);
+                finish_stroke(ui);
+            }
+            return;
+        }
         let point = tablet::sample_point(sample, widget);
         if !ui.tablet_contact.get() {
-            ui.tablet_contact.set(true);
             begin_stroke(ui, widget.0, widget.1, point, PointerKind::Pen);
+            if ui.ink.borrow().current_stroke().is_some() {
+                ui.tablet_contact.set(true);
+            }
         } else if ui.ink.borrow().current_stroke().is_some() {
             ui.ink.borrow_mut().on_move(point);
             ui.area.queue_draw();
@@ -381,22 +414,63 @@ fn handle_tablet_sample(ui: &PanelUi, sample: TabletSample) {
 }
 
 fn tablet_widget_point(ui: &PanelUi, sample: TabletSample) -> Option<(f64, f64)> {
-    let surface = ui.window.surface()?;
-    let display = gtk::prelude::WidgetExt::display(&ui.window);
-    let monitor = display.monitor_at_surface(&surface)?;
-    let geo = monitor.geometry();
-    let screen = tablet::map_to_monitor(
-        sample.nx,
-        sample.ny,
-        (geo.x(), geo.y(), geo.width(), geo.height()),
-    );
+    let screen = tablet_screen_point(sample)?;
     let xid = panel_xid(&ui.window)?;
     let origin = crate::x11::window_origin(xid)?;
-    Some(tablet::screen_to_widget(screen, origin))
+    let window_point = tablet::screen_to_widget(screen, origin);
+    window_point_to_area(ui, window_point)
 }
 
-fn begin_stroke(ui: &PanelUi, x: f64, y: f64, point: Point, kind: PointerKind) {
+/// El cursor X11 es la referencia: la tableta con matriz identidad cubre
+/// el escritorio virtual, no un solo monitor.
+fn tablet_screen_point(sample: TabletSample) -> Option<(f64, f64)> {
+    if let Some((x, y)) = crate::x11::pointer_position() {
+        return Some((f64::from(x), f64::from(y)));
+    }
+    let desktop = crate::x11::desktop_size()?;
+    Some(tablet::map_to_desktop(sample.nx, sample.ny, desktop))
+}
+
+fn window_point_to_area(ui: &PanelUi, window_point: (f64, f64)) -> Option<(f64, f64)> {
+    let point = gtk::graphene::Point::new(window_point.0 as f32, window_point.1 as f32);
+    let mapped = ui.window.compute_point(&ui.area, &point)?;
+    Some((f64::from(mapped.x()), f64::from(mapped.y())))
+}
+
+fn point_in_area(ui: &PanelUi, x: f64, y: f64) -> bool {
+    x >= 0.0 && y >= 0.0 && x <= f64::from(ui.area.width()) && y <= f64::from(ui.area.height())
+}
+
+/// El arrastre GTK no debe tocar un trazo que ya gobierna la tableta.
+fn gtk_drag_blocked(ui: &PanelUi) -> bool {
+    ui.tablet_contact.get() || (ui.config.tablet.prefer_pen && ui.ink.borrow().pen_in_proximity())
+}
+
+fn drag_from_tablet(gesture: &gtk::GestureDrag) -> bool {
+    gesture
+        .current_event_device()
+        .is_some_and(|device| device_is_tablet(&device))
+}
+
+fn device_is_tablet(device: &gdk::Device) -> bool {
+    if device.source() == gdk::InputSource::Pen {
+        return true;
+    }
+    let name = device.name().to_ascii_lowercase();
+    name.contains("tablet") || name.contains("pen")
+}
+
+fn begin_stroke(ui: &Rc<PanelUi>, x: f64, y: f64, point: Point, kind: PointerKind) {
     let cell = ui.grid.borrow().cell_at(x, y, f64::from(PAD));
+    if !ui.train_mode.get()
+        && ui.config.grid.advance_on_leave
+        && let Some(next) = cell
+        && let Some(prev) = ui.pending_cell.get()
+        && prev != next
+    {
+        recognize_cell(ui, prev);
+    }
+    cancel_recognize_timer(ui);
     let started = ui.ink.borrow_mut().on_down(
         point,
         cell,
@@ -412,7 +486,7 @@ fn begin_stroke(ui: &PanelUi, x: f64, y: f64, point: Point, kind: PointerKind) {
     }
 }
 
-fn finish_stroke(ui: &PanelUi) {
+fn finish_stroke(ui: &Rc<PanelUi>) {
     let end = ui.ink.borrow_mut().on_up();
     match end {
         StrokeEnd::Saved { cell, mut stroke } => {
@@ -427,6 +501,9 @@ fn finish_stroke(ui: &PanelUi) {
                     .push_stroke(cell, stroke, ui.config.ink.max_strokes_per_cell);
             if saved {
                 set_notice(ui, "trazo guardado");
+                if !ui.train_mode.get() {
+                    schedule_recognize(ui, cell);
+                }
             } else {
                 set_notice(ui, "E-ENT-03: tope de trazos");
             }
@@ -436,6 +513,159 @@ fn finish_stroke(ui: &PanelUi) {
     }
     ui.area.queue_draw();
     reapply_window_hints(ui);
+}
+
+fn cancel_recognize_timer(ui: &PanelUi) {
+    ui.recognize_token
+        .set(ui.recognize_token.get().wrapping_add(1));
+}
+
+fn schedule_recognize(ui: &Rc<PanelUi>, cell: usize) {
+    ui.pending_cell.set(Some(cell));
+    let token = ui.recognize_token.get().wrapping_add(1);
+    ui.recognize_token.set(token);
+    let ui_timer = Rc::clone(ui);
+    let wait = u64::from(ui.config.grid.recognize_on_pen_up_ms);
+    glib::timeout_add_local_once(std::time::Duration::from_millis(wait), move || {
+        if ui_timer.recognize_token.get() == token {
+            recognize_cell(&ui_timer, cell);
+        }
+    });
+}
+
+fn recognize_cell(ui: &Rc<PanelUi>, index: usize) {
+    if ui.train_mode.get() {
+        return;
+    }
+    ui.pending_cell.set(None);
+    let (strokes, prev) = {
+        let grid = ui.grid.borrow();
+        let Some(cell) = grid.cell(index) else {
+            return;
+        };
+        if !cell.has_ink() {
+            return;
+        }
+        (cell.strokes.clone(), grid.prev_recognized(index))
+    };
+    let started = Instant::now();
+    let profile = ui.trainer.borrow().profile.clone();
+    let result = ui.recognizer.recognize(RecognizeInput {
+        strokes: &strokes,
+        profile: &profile,
+        prev,
+    });
+    if started.elapsed().as_millis() > 80 {
+        ui.grid.borrow_mut().apply_recognition(
+            index,
+            crate::recognize::Recognition {
+                doubtful: true,
+                ..crate::recognize::Recognition::none()
+            },
+        );
+        set_notice(ui, "E-REC-03: el reconocedor tardó de más");
+        ui.area.queue_draw();
+        return;
+    }
+    if result.empty_profile {
+        set_notice(ui, "E-REC-04: no hay caracteres entrenados");
+        enter_train_mode(ui);
+        return;
+    }
+    let notice = recognition_notice(&result);
+    ui.grid.borrow_mut().apply_recognition(index, result);
+    set_notice(ui, &notice);
+    ui.area.queue_draw();
+}
+
+fn recognition_notice(result: &crate::recognize::Recognition) -> String {
+    match (result.best, result.doubtful, result.candidates.len()) {
+        (None, _, 0) => "E-REC-01: ningún carácter coincide".into(),
+        (Some(ch), true, n) if n > 1 => {
+            format!("E-REC-02: dudosa «{ch}» · {}%", result.confidence)
+        }
+        (Some(ch), true, _) => format!("dudosa «{ch}» · {}%", result.confidence),
+        (Some(ch), false, _) => format!("«{ch}» · {}%", result.confidence),
+        (None, _, _) => "E-REC-01: ningún carácter coincide".into(),
+    }
+}
+
+fn bind_candidate_menu(area: &gtk::DrawingArea, ui: Rc<PanelUi>) {
+    let click = gtk::GestureClick::new();
+    click.set_button(3);
+    click.connect_released(move |gesture, _n, x, y| {
+        if ui.train_mode.get() {
+            return;
+        }
+        let Some(index) = ui.grid.borrow().cell_at(x, y, f64::from(PAD)) else {
+            return;
+        };
+        show_candidates(gesture.widget().as_ref(), &ui, index, x, y);
+    });
+    area.add_controller(click);
+}
+
+fn show_candidates(widget: Option<&gtk::Widget>, ui: &Rc<PanelUi>, index: usize, x: f64, y: f64) {
+    let Some(widget) = widget else {
+        return;
+    };
+    let (candidates, recognized) = {
+        let grid = ui.grid.borrow();
+        let Some(cell) = grid.cell(index) else {
+            return;
+        };
+        (cell.candidates.clone(), cell.recognized)
+    };
+    if candidates.is_empty() && recognized.is_none() {
+        set_notice(ui, "E-REC-01: ningún carácter coincide");
+        return;
+    }
+
+    let popover = gtk::Popover::new();
+    popover.set_parent(widget);
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    let list = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    list.set_margin_start(6);
+    list.set_margin_end(6);
+    list.set_margin_top(6);
+    list.set_margin_bottom(6);
+
+    for candidate in candidates {
+        let button = gtk::Button::with_label(&format!("{} {}", candidate.ch, candidate.confidence));
+        button.set_focusable(false);
+        let ui_pick = Rc::clone(ui);
+        let popover_pick = popover.clone();
+        let ch = candidate.ch;
+        button.connect_clicked(move |_| {
+            if ui_pick.grid.borrow_mut().choose_candidate(index, ch) {
+                set_notice(&ui_pick, &format!("elegido «{ch}»"));
+            } else {
+                recognize_cell(&ui_pick, index);
+                set_notice(&ui_pick, "E-REC-06: candidato fuera de juego");
+            }
+            ui_pick.area.queue_draw();
+            popover_pick.popdown();
+        });
+        list.append(&button);
+    }
+
+    let clear = gtk::Button::with_label("Borrar");
+    clear.set_focusable(false);
+    let ui_clear = Rc::clone(ui);
+    let popover_clear = popover.clone();
+    clear.connect_clicked(move |_| {
+        ui_clear.grid.borrow_mut().clear_cell(index);
+        set_notice(&ui_clear, "celda limpia");
+        ui_clear.area.queue_draw();
+        popover_clear.popdown();
+    });
+    list.append(&clear);
+
+    popover.set_child(Some(&list));
+    popover.connect_closed(|popover| {
+        popover.unparent();
+    });
+    popover.popup();
 }
 
 fn reapply_window_hints(ui: &PanelUi) {
@@ -636,6 +866,8 @@ fn persist_profile(ui: &PanelUi) -> bool {
 }
 
 fn enter_train_mode(ui: &PanelUi) {
+    cancel_recognize_timer(ui);
+    ui.pending_cell.set(None);
     ui.train_mode.set(true);
     apply_mode(ui);
 }
@@ -690,7 +922,7 @@ fn on_close_request(ui: &Rc<PanelUi>, window: &gtk::ApplicationWindow) -> glib::
     glib::Propagation::Stop
 }
 
-fn stylus_point(gesture: &gtk::GestureStylus, ui: &PanelUi, x: f64, y: f64) -> Point {
+fn stylus_point(ui: &PanelUi, gesture: &gtk::GestureStylus, x: f64, y: f64) -> Point {
     let pressure = gesture.axis(gdk::AxisUse::Pressure).unwrap_or(0.0) as f32;
     Point {
         x: x as f32,
@@ -731,7 +963,7 @@ fn pointer_kind(gesture: &gtk::GestureDrag) -> PointerKind {
 fn set_notice(ui: &PanelUi, text: &str) {
     *ui.notice.borrow_mut() = text.to_string();
     ui.status.set_text(&format!(
-        "Fase 4 · {} {}×{} · {} · IA apagada",
+        "Fase 5 · {} {}×{} · {} · IA apagada",
         if ui.train_mode.get() {
             "entrenamiento"
         } else {
@@ -831,7 +1063,7 @@ fn apply_native_hints(
 
 fn status_text(report: &BootReport, notice: &str) -> String {
     format!(
-        "Fase 4 · panel {}×{} · {} · IA apagada",
+        "Fase 5 · panel {}×{} · {} · IA apagada",
         report.config.grid.cols, report.config.grid.rows, notice
     )
 }
@@ -847,7 +1079,12 @@ fn draw_panel(cr: &gtk::cairo::Context, ui: &PanelUi) {
         let (cx, cy) = grid.cell_origin(index);
         let x = pad + f64::from(cx);
         let y = pad + f64::from(cy);
-        if index == grid.cursor {
+        let cell = grid.cell(index);
+        if cell.is_some_and(|cell| cell.doubtful) {
+            cr.set_source_rgb(0.98, 0.90, 0.62);
+            cr.rectangle(x + 1.0, y + 1.0, size - 2.0, size - 2.0);
+            let _ = cr.fill();
+        } else if index == grid.cursor {
             cr.set_source_rgb(0.86, 0.91, 0.98);
             cr.rectangle(x + 1.0, y + 1.0, size - 2.0, size - 2.0);
             let _ = cr.fill();
@@ -857,12 +1094,17 @@ fn draw_panel(cr: &gtk::cairo::Context, ui: &PanelUi) {
         cr.rectangle(x + 0.5, y + 0.5, size - 1.0, size - 1.0);
         let _ = cr.stroke();
 
-        if let Some(cell) = grid.cell(index) {
+        if let Some(cell) = cell {
             let _ = cr.save();
             cr.rectangle(x, y, size, size);
             cr.clip();
             for stroke in &cell.strokes {
                 draw_stroke(cr, stroke, &ui.config);
+            }
+            if let Some(ch) = cell.recognized {
+                draw_recognized(cr, ch, x, y, size, cell.doubtful);
+            } else if cell.doubtful && cell.has_ink() {
+                draw_recognized(cr, '?', x, y, size, true);
             }
             let _ = cr.restore();
         }
@@ -881,6 +1123,27 @@ fn draw_panel(cr: &gtk::cairo::Context, ui: &PanelUi) {
         cr.clip();
         draw_stroke(cr, stroke, &ui.config);
         let _ = cr.restore();
+    }
+}
+
+fn draw_recognized(cr: &gtk::cairo::Context, ch: char, x: f64, y: f64, size: f64, doubtful: bool) {
+    if doubtful {
+        cr.set_source_rgba(0.45, 0.22, 0.05, 0.92);
+    } else {
+        cr.set_source_rgba(0.08, 0.28, 0.55, 0.92);
+    }
+    cr.select_font_face(
+        "Sans",
+        gtk::cairo::FontSlant::Normal,
+        gtk::cairo::FontWeight::Bold,
+    );
+    cr.set_font_size(size * 0.52);
+    let text = ch.to_string();
+    if let Ok(extents) = cr.text_extents(&text) {
+        let tx = x + (size - extents.width()) / 2.0 - extents.x_bearing();
+        let ty = y + (size - extents.height()) / 2.0 - extents.y_bearing();
+        cr.move_to(tx, ty);
+        let _ = cr.show_text(&text);
     }
 }
 

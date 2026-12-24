@@ -4,7 +4,7 @@ Uno de los programas que más he extrañado es [CellWriter](https://github.com/r
 
 ## Estado
 
-Fase 4: el panel entrena caracteres y guarda el perfil de forma atómica. Todavía no reconoce la escritura.
+Fase 5: el panel reconoce cada celda comparando trazos con las muestras entrenadas, muestra candidatos y marca las celdas dudosas. Todavía no envía el texto a otra aplicación.
 
 ## Compilar
 

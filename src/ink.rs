@@ -1,4 +1,4 @@
-//! Tinta: puntos, trazos y colector. El reconocimiento llega en la fase 5.
+//! Tinta: puntos, trazos y colector.
 
 use crate::config::InkConfig;
 
