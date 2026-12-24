@@ -1,0 +1,134 @@
+//! Códigos estables del catálogo (`doc/08-catalogo-errores.md`).
+
+use std::fmt;
+use std::path::PathBuf;
+
+/// Severidad del catálogo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Fatal,
+    Degrade,
+    Cell,
+    Notice,
+}
+
+/// Código `E-*-*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCode {
+    Arr01,
+    Arr02,
+    Arr03,
+    Arr04,
+    Arr05,
+    Arr06,
+    Per01,
+    Per02,
+    Per03,
+    Per04,
+    Per05,
+    Cfg01,
+    Cfg03,
+}
+
+impl ErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Arr01 => "E-ARR-01",
+            Self::Arr02 => "E-ARR-02",
+            Self::Arr03 => "E-ARR-03",
+            Self::Arr04 => "E-ARR-04",
+            Self::Arr05 => "E-ARR-05",
+            Self::Arr06 => "E-ARR-06",
+            Self::Per01 => "E-PER-01",
+            Self::Per02 => "E-PER-02",
+            Self::Per03 => "E-PER-03",
+            Self::Per04 => "E-PER-04",
+            Self::Per05 => "E-PER-05",
+            Self::Cfg01 => "E-CFG-01",
+            Self::Cfg03 => "E-CFG-03",
+        }
+    }
+
+    pub fn severity(self) -> Severity {
+        match self {
+            Self::Arr01 | Self::Arr02 | Self::Arr06 => Severity::Fatal,
+            Self::Arr03 | Self::Per01 | Self::Per02 | Self::Per03 | Self::Per05 | Self::Cfg03 => {
+                Severity::Degrade
+            }
+            Self::Per04 => Severity::Cell,
+            Self::Arr04 | Self::Arr05 | Self::Cfg01 => Severity::Notice,
+        }
+    }
+
+    /// Código de salida del proceso, si el error es fatal.
+    pub fn exit_code(self) -> i32 {
+        match self {
+            Self::Arr01 => 2,
+            Self::Arr02 => 3,
+            Self::Arr06 => 4,
+            _ => 5,
+        }
+    }
+}
+
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Aviso no fatal acumulado durante el arranque.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl Warning {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+/// Error fatal de arranque.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("E-ARR-01: no hay sesión gráfica (faltan DISPLAY y WAYLAND_DISPLAY)")]
+    NoDisplay,
+
+    #[error("E-ARR-02: no se pueden crear los directorios de usuario ({path}): {source}")]
+    Directories {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("E-ARR-02: no se pudo resolver HOME ni XDG_CONFIG_HOME / XDG_DATA_HOME")]
+    NoHome,
+
+    #[error("{code}: {message}")]
+    Fatal { code: ErrorCode, message: String },
+}
+
+impl Error {
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            Self::NoDisplay => ErrorCode::Arr01,
+            Self::Directories { .. } | Self::NoHome => ErrorCode::Arr02,
+            Self::Fatal { code, .. } => *code,
+        }
+    }
+
+    pub fn exit_code(&self) -> i32 {
+        self.code().exit_code()
+    }
+}

@@ -7,7 +7,7 @@ La IA permanece optativa en todas las fases.
 | Fase | Nombre | Qué deja listo | Estado |
 |---|---|---|---|
 | 0 | Instalación de Rust | Toolchain estable, crate, `cargo build` | Hecha |
-| 1 | Cimientos | Config, errores, perfil vacío, arranque | Pendiente |
+| 1 | Cimientos | Config, errores, perfil vacío, arranque | Hecha |
 | 2 | Panel | Ventana y cuadrícula sin reconocer | Pendiente |
 | 3 | Tinta | Trazos de lápiz y ratón | Pendiente |
 | 4 | Entrenamiento | Muestras y guardado atómico | Pendiente |
@@ -48,6 +48,20 @@ Ventana, tinta, reconocimiento, inyección, Ollama e IBus.
 ## Fase 1 — Cimientos
 
 Config TOML, códigos de error, rutas XDG, perfil vacío, proceso que arranca y sale con mensajes claros (E-ARR-*).
+
+### Entregables
+
+- Módulos `error`, `paths`, `config`, `profile`, `app`
+- Primer arranque escribe `~/.config/screenwriter/config.toml`
+- Sin `DISPLAY` ni `WAYLAND_DISPLAY`: E-ARR-01, salida 2
+- Directorios imposibles: E-ARR-02, salida 3
+- Config ilegible: E-ARR-04, `config.toml.bad`
+- Perfil ausente: E-PER-01
+- IA sigue apagada
+
+### Fuera de esta fase
+
+Ventana GTK (fase 2), instancia única / FIFO (fase 7), muestras de entrenamiento (fase 4).
 
 ## Fase 2 — Panel
 
