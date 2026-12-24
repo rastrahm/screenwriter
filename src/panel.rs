@@ -12,6 +12,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk4 as gtk;
 
+use crate::ai::{self, AiAssist};
 use crate::app::BootReport;
 use crate::config::Config;
 use crate::error::{Error, ErrorCode};
@@ -32,6 +33,7 @@ struct PanelUi {
     ink: RefCell<InkCollector>,
     trainer: RefCell<Trainer>,
     recognizer: StrokeRecognizer,
+    ai: Box<dyn AiAssist>,
     train_mode: Cell<bool>,
     recognize_token: Cell<u64>,
     pending_cell: Cell<Option<usize>>,
@@ -149,6 +151,7 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
         ink: RefCell::new(InkCollector::from_config(&report.config.ink)),
         trainer: RefCell::new(trainer),
         recognizer: StrokeRecognizer::from_config(&report.config.recognize),
+        ai: ai::assist_for(&report.config),
         train_mode: Cell::new(start_train),
         recognize_token: Cell::new(0),
         pending_cell: Cell::new(None),
@@ -975,7 +978,8 @@ fn begin_send(ui: &Rc<PanelUi>, close_after: bool) {
         );
     }
 
-    let text = inject::prepare_text(&ui.grid.borrow().text(), ui.config.inject.trailing_space);
+    let local = inject::prepare_text(&ui.grid.borrow().text(), ui.config.inject.trailing_space);
+    let text = ai::maybe_suggest(ui.ai.as_ref(), &local);
     if text.trim().is_empty() {
         set_notice(ui, "E-ENV-09: no hay texto para enviar");
         ui.sending.set(false);
@@ -1169,7 +1173,7 @@ fn pointer_kind(gesture: &gtk::GestureDrag) -> PointerKind {
 fn set_notice(ui: &PanelUi, text: &str) {
     *ui.notice.borrow_mut() = text.to_string();
     ui.status.set_text(&format!(
-        "Fase 7 · {} {}×{} · {} · IA apagada",
+        "Fase 8 · {} {}×{} · {} · IA apagada",
         if ui.train_mode.get() {
             "entrenamiento"
         } else {
@@ -1269,7 +1273,7 @@ fn apply_native_hints(
 
 fn status_text(report: &BootReport, notice: &str) -> String {
     format!(
-        "Fase 7 · panel {}×{} · {} · IA apagada",
+        "Fase 8 · panel {}×{} · {} · IA apagada",
         report.config.grid.cols, report.config.grid.rows, notice
     )
 }

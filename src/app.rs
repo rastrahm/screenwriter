@@ -2,6 +2,7 @@
 
 use std::env;
 
+use crate::ai;
 use crate::config::{self, Config};
 use crate::error::{Error, Warning};
 use crate::paths::Paths;
@@ -73,7 +74,7 @@ pub fn format_report(report: &BootReport) -> String {
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION")
     ));
-    out.push_str("Fase 7: control listo.\n");
+    out.push_str("Fase 8: hueco de IA listo.\n");
     out.push_str(&format!("config: {}\n", report.paths.config_file.display()));
     out.push_str(&format!(
         "perfil: {} ({})\n",
@@ -82,12 +83,15 @@ pub fn format_report(report: &BootReport) -> String {
     ));
     out.push_str(&format!(
         "IA: {}\n",
-        if report.config.ai_active() {
+        if ai::assist_for(&report.config).enabled() {
             "activa"
         } else {
             "apagada"
         }
     ));
+    if report.config.ai_active() && !ai::assist_for(&report.config).enabled() {
+        out.push_str("aviso: IA pedida en config; NullAiAssist deja la escritura local.\n");
+    }
     if report.first_run() {
         out.push_str("primer arranque: se abre el modo entrenamiento.\n");
     }

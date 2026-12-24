@@ -34,4 +34,4 @@ La IA es **optativa**. El camino crítico (trazo → carácter → inyección) f
 
 ## Estado actual
 
-Fase 7 deja la instancia única y el FIFO `S`/`H`/`T`. El hueco de IA llega en la fase 8.
+Fase 8 cierra el producto A: trait `AiAssist` con `NullAiAssist`. Ollama llega en la fase 9.
