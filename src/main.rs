@@ -1,14 +1,75 @@
-//! ScreenWriter — fase 0: el crate compila con la toolchain estable del proyecto.
+//! ScreenWriter — fase 1: arranque de cimientos, sin panel.
 
-fn main() {
-    println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
-    println!("Fase 0: entorno Rust listo.");
+use std::env;
+use std::process::ExitCode;
+
+use screenwriter::app::{bootstrap, format_report};
+
+fn main() -> ExitCode {
+    match parse_args(env::args().skip(1)) {
+        Args::Help => {
+            print_help();
+            ExitCode::SUCCESS
+        }
+        Args::Version => {
+            println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Args::Unknown(flag) => {
+            eprintln!("opción desconocida: {flag}");
+            print_help();
+            ExitCode::from(5)
+        }
+        Args::Run => match bootstrap() {
+            Ok(report) => {
+                print!("{}", format_report(&report));
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                exit_code(err.exit_code())
+            }
+        },
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn package_name_is_screenwriter() {
-        assert_eq!(env!("CARGO_PKG_NAME"), "screenwriter");
+fn exit_code(code: i32) -> ExitCode {
+    u8::try_from(code)
+        .map(ExitCode::from)
+        .unwrap_or(ExitCode::from(5))
+}
+
+enum Args {
+    Run,
+    Help,
+    Version,
+    Unknown(String),
+}
+
+fn parse_args(args: impl Iterator<Item = String>) -> Args {
+    let mut args = args;
+    match args.next().as_deref() {
+        None => Args::Run,
+        Some("-h" | "--help") => Args::Help,
+        Some("-V" | "--version") => Args::Version,
+        Some(other) => Args::Unknown(other.to_string()),
     }
+}
+
+fn print_help() {
+    println!(
+        "\
+{name} {version}
+Panel de escritura a mano (fase 1: cimientos, sin ventana).
+
+Uso:
+  screenwriter [--help | --version]
+
+Variables:
+  SCREENWRITER_HOME   redirige config y datos (pruebas)
+  DISPLAY / WAYLAND_DISPLAY   sesión gráfica
+",
+        name = env!("CARGO_PKG_NAME"),
+        version = env!("CARGO_PKG_VERSION")
+    );
 }
