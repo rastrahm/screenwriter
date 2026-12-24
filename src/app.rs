@@ -1,4 +1,4 @@
-//! Arranque de la fase 1: sesión, directorios, config y perfil. Sin ventana.
+//! Arranque: sesión, directorios, config y perfil. El panel se abre después.
 
 use std::env;
 
@@ -73,7 +73,7 @@ pub fn format_report(report: &BootReport) -> String {
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION")
     ));
-    out.push_str("Fase 1: cimientos listos.\n");
+    out.push_str("Fase 2: panel listo.\n");
     out.push_str(&format!("config: {}\n", report.paths.config_file.display()));
     out.push_str(&format!(
         "perfil: {} ({})\n",
