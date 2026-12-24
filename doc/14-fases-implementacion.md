@@ -14,7 +14,7 @@ La IA permanece optativa en todas las fases.
 | 5 | Reconocimiento | Motor local de trazos y candidatos | Hecha |
 | 6 | Inyección | Enter hacia la app destino en X11 | Hecha |
 | 7 | Control | FIFO e instancia única | Hecha |
-| 8 | Hueco de IA | `NullAiAssist`; la escritura no depende de Ollama | Pendiente |
+| 8 | Hueco de IA | `NullAiAssist`; la escritura no depende de Ollama | Hecha |
 | 9 | Fase D | IA optativa, modo texto | Pendiente |
 | 10 | Fase E | Motor IBus y respaldo autónomo | Pendiente |
 
@@ -225,6 +225,25 @@ Hueco de IA (fase 8), Ollama e IBus. La bandeja del sistema queda para más adel
 ## Fase 8 — Hueco de IA
 
 Trait `AiAssist` con implementación nula. Cierra la fase de producto A.
+
+### Entregables
+
+- Módulo `ai`: trait `AiAssist` y `NullAiAssist`
+- Enter arma el texto local y consulta el asistente; el nulo no cambia nada
+- Aunque `ai.enabled=true`, esta fase sigue en nulo: no hay HTTP ni Ollama
+- El informe de arranque sigue diciendo `IA: apagada`
+- IA real (Ollama) queda para la fase 9
+
+### Criterios de aceptación
+
+1. Con la config por defecto, el asistente es `NullAiAssist` y `enabled()` es falso.
+2. `suggest` del nulo no propone texto y Enter envía el texto local.
+3. Pedir IA en config no abre tráfico a Ollama ni bloquea el arranque.
+4. `cargo test`, `cargo fmt --check` y `cargo clippy --all-targets -- -D warnings` pasan.
+
+### Fuera de esta fase
+
+Ollama, modo texto, propuesta visible e IBus.
 
 ## Fase 9 — IA optativa
 

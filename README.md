@@ -4,7 +4,7 @@ Uno de los programas que más he extrañado es [CellWriter](https://github.com/r
 
 ## Estado
 
-Fase 7: una sola instancia, Enter envía el texto y el FIFO `S`/`H`/`T` muestra, oculta o alterna el panel. La IA sigue apagada.
+Fase 8: el producto A queda cerrado. Hay un hueco `AiAssist` con implementación nula; la escritura no depende de Ollama. La IA sigue apagada.
 
 ## Compilar
 
