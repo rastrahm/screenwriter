@@ -138,16 +138,52 @@ impl Grid {
         }
     }
 
-    /// Texto de las celdas ya reconocidas, en orden de lectura.
+    /// Texto de las celdas, en orden de lectura. Un hueco entre letras es un espacio.
     pub fn text(&self) -> String {
-        self.cells
+        let Some(last) = self
+            .cells
             .iter()
-            .filter_map(|cell| cell.recognized)
-            .collect()
+            .rposition(|cell| cell.recognized.is_some() || cell.has_ink())
+        else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for cell in &self.cells[..=last] {
+            if let Some(ch) = cell.recognized {
+                out.push(ch);
+            } else if !cell.has_ink() {
+                out.push(' ');
+            }
+        }
+        out
     }
 
     pub fn doubtful_count(&self) -> usize {
         self.cells.iter().filter(|cell| cell.doubtful).count()
+    }
+
+    /// Hay tinta o caracteres que todavía no se enviaron.
+    pub fn has_pending_text(&self) -> bool {
+        self.cells
+            .iter()
+            .any(|cell| cell.has_ink() || cell.recognized.is_some())
+    }
+
+    /// Celdas con tinta que todavía no pasaron por el reconocedor.
+    pub fn unrecognized_ink(&self) -> Vec<usize> {
+        self.cells
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| cell.has_ink() && cell.recognized.is_none())
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    pub fn clear_all(&mut self) {
+        for cell in &mut self.cells {
+            cell.clear();
+        }
+        self.cursor = 0;
     }
 
     /// Carácter reconocido de la celda anterior, para el contexto.
@@ -261,5 +297,29 @@ mod tests {
         assert!(!grid.cell(0).unwrap().doubtful);
         assert_eq!(grid.text(), "a");
         assert!(!grid.choose_candidate(0, 'z'));
+    }
+
+    #[test]
+    fn hueco_entre_letras_es_espacio() {
+        let mut grid = Grid::new(1, 4, 48);
+        grid.apply_recognition(
+            0,
+            crate::recognize::Recognition {
+                best: Some('h'),
+                ..crate::recognize::Recognition::none()
+            },
+        );
+        grid.apply_recognition(
+            2,
+            crate::recognize::Recognition {
+                best: Some('y'),
+                ..crate::recognize::Recognition::none()
+            },
+        );
+        assert_eq!(grid.text(), "h y");
+        assert!(grid.has_pending_text());
+        grid.clear_all();
+        assert_eq!(grid.text(), "");
+        assert!(!grid.has_pending_text());
     }
 }

@@ -160,6 +160,77 @@ pub fn active_window() -> Option<u32> {
     active_window_inner().ok().flatten()
 }
 
+/// `true` si el identificador sigue siendo una ventana X11 viva.
+pub fn window_exists(xid: u32) -> bool {
+    if xid == 0 {
+        return false;
+    }
+    window_exists_inner(xid).unwrap_or(false)
+}
+
+fn window_exists_inner(xid: u32) -> Result<bool, Box<dyn std::error::Error>> {
+    let (conn, _) = x11rb::connect(None)?;
+    Ok(conn.get_window_attributes(xid)?.reply().is_ok())
+}
+
+/// Título visible de la ventana, si el gestor lo publica.
+pub fn window_title(xid: u32) -> Option<String> {
+    window_title_inner(xid).ok().flatten()
+}
+
+fn window_title_inner(xid: u32) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let (conn, _) = x11rb::connect(None)?;
+    let utf8 = intern(&conn, b"UTF8_STRING")?;
+    let net_name = intern(&conn, b"_NET_WM_NAME")?;
+    if let Some(title) = read_text_property(&conn, xid, net_name, utf8)? {
+        return Ok(Some(title));
+    }
+    read_text_property(
+        &conn,
+        xid,
+        AtomEnum::WM_NAME.into(),
+        AtomEnum::STRING.into(),
+    )
+}
+
+fn read_text_property(
+    conn: &impl Connection,
+    xid: u32,
+    property: u32,
+    type_: u32,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let reply = conn
+        .get_property(false, xid, property, type_, 0, 1024)?
+        .reply()?;
+    if reply.value.is_empty() {
+        return Ok(None);
+    }
+    let text = String::from_utf8_lossy(&reply.value)
+        .trim_end_matches('\0')
+        .trim()
+        .to_string();
+    if text.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(text))
+    }
+}
+
+/// `WM_CLASS` (instancia y clase), si existe.
+pub fn window_class(xid: u32) -> Option<String> {
+    window_class_inner(xid).ok().flatten()
+}
+
+fn window_class_inner(xid: u32) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let (conn, _) = x11rb::connect(None)?;
+    let Some(class) = x11rb::properties::WmClass::get(&conn, xid)?.reply_unchecked()? else {
+        return Ok(None);
+    };
+    let instance = String::from_utf8_lossy(class.instance());
+    let name = String::from_utf8_lossy(class.class());
+    Ok(Some(format!("{instance} {name}")))
+}
+
 fn active_window_inner() -> Result<Option<u32>, Box<dyn std::error::Error>> {
     let (conn, screen_num) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen_num].root;

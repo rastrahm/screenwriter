@@ -34,4 +34,4 @@ La IA es **optativa**. El camino crítico (trazo → carácter → inyección) f
 
 ## Estado actual
 
-Fase 5 deja el reconocedor local de trazos, los candidatos y las celdas dudosas. El envío del texto llega en la fase 6.
+Fase 6 deja el envío del texto reconocido a la aplicación X11 con foco, con Unicode (`ñ`, `¿`). El FIFO y la instancia única llegan en la fase 7.
