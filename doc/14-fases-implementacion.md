@@ -15,7 +15,7 @@ La IA permanece optativa en todas las fases.
 | 6 | Inyección | Enter hacia la app destino en X11 | Hecha |
 | 7 | Control | FIFO e instancia única | Hecha |
 | 8 | Hueco de IA | `NullAiAssist`; la escritura no depende de Ollama | Hecha |
-| 9 | Fase D | IA optativa, modo texto | Pendiente |
+| 9 | Fase D | IA optativa, modo texto | Hecha |
 | 10 | Fase E | Motor IBus y respaldo autónomo | Pendiente |
 
 Las fases 1 a 8 cierran el producto A. La 9 cierra D. La 10 cierra E.
@@ -248,6 +248,28 @@ Ollama, modo texto, propuesta visible e IBus.
 ## Fase 9 — IA optativa
 
 Ollama en modo texto, propuesta visible, degradación a texto local.
+
+### Entregables
+
+- `OllamaAssist` detrás de `AiAssist`
+- Arranque: si `ai.enabled` y modo `text`, comprueba Ollama y `llama3.1:8b`
+- Enter consulta la IA en un hilo; la UI no se congela
+- Propuesta visible; `auto_apply` por defecto falso
+- Timeout, Ollama caído o respuesta vacía: se envía el texto local
+- Modo `vision` sin modelo: `E-IA-03`; la escritura sigue
+- Con IA apagada no hay tráfico a `11434`
+
+### Criterios de aceptación
+
+1. Config por defecto: `IA: apagada` y ninguna llamada a Ollama.
+2. Con IA encendida y `llama3.1:8b`, una palabra puede recibir propuesta.
+3. Timeout o Ollama caído: Enter envía el texto local.
+4. Rechazar la propuesta conserva el texto local.
+5. `cargo test`, `cargo fmt --check` y `cargo clippy --all-targets -- -D warnings` pasan.
+
+### Fuera de esta fase
+
+IBus (fase 10) y el modo visión completo.
 
 ## Fase 10 — IBus
 

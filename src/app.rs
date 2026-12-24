@@ -16,6 +16,7 @@ pub struct BootReport {
     pub profile: ProfileLoad,
     pub warnings: Vec<Warning>,
     pub wrote_config: bool,
+    pub ai_on: bool,
 }
 
 impl BootReport {
@@ -56,6 +57,8 @@ pub fn bootstrap_with_paths(paths: Paths) -> Result<BootReport, Error> {
 
     let mut warnings = config_load.warnings;
     warnings.extend(profile.warnings.clone());
+    let ai_choice = ai::choose_assist(&config_load.config);
+    warnings.extend(ai_choice.warnings);
 
     Ok(BootReport {
         paths,
@@ -63,6 +66,7 @@ pub fn bootstrap_with_paths(paths: Paths) -> Result<BootReport, Error> {
         profile,
         warnings,
         wrote_config: config_load.wrote_defaults,
+        ai_on: ai_choice.assist.enabled(),
     })
 }
 
@@ -74,7 +78,7 @@ pub fn format_report(report: &BootReport) -> String {
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION")
     ));
-    out.push_str("Fase 8: hueco de IA listo.\n");
+    out.push_str("Fase 9: IA optativa lista.\n");
     out.push_str(&format!("config: {}\n", report.paths.config_file.display()));
     out.push_str(&format!(
         "perfil: {} ({})\n",
@@ -83,15 +87,8 @@ pub fn format_report(report: &BootReport) -> String {
     ));
     out.push_str(&format!(
         "IA: {}\n",
-        if ai::assist_for(&report.config).enabled() {
-            "activa"
-        } else {
-            "apagada"
-        }
+        if report.ai_on { "activa" } else { "apagada" }
     ));
-    if report.config.ai_active() && !ai::assist_for(&report.config).enabled() {
-        out.push_str("aviso: IA pedida en config; NullAiAssist deja la escritura local.\n");
-    }
     if report.first_run() {
         out.push_str("primer arranque: se abre el modo entrenamiento.\n");
     }

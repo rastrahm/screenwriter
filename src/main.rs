@@ -1,4 +1,4 @@
-//! ScreenWriter — fase 8: hueco de IA (`NullAiAssist`).
+//! ScreenWriter — fase 9: IA optativa en modo texto.
 
 use std::env;
 use std::process::ExitCode;
@@ -95,7 +95,7 @@ fn print_help() {
     println!(
         "\
 {name} {version}
-Panel de escritura a mano (fase 8: hueco de IA).
+Panel de escritura a mano (fase 9: IA optativa).
 
 Uso:
   screenwriter [--help | --version | --headless]

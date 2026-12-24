@@ -34,4 +34,4 @@ La IA es **optativa**. El camino crítico (trazo → carácter → inyección) f
 
 ## Estado actual
 
-Fase 8 cierra el producto A: trait `AiAssist` con `NullAiAssist`. Ollama llega en la fase 9.
+Fase 9 deja la IA optativa en modo texto contra Ollama, con propuesta visible y degradación a texto local. IBus llega en la fase 10.

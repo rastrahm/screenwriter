@@ -4,7 +4,7 @@ Uno de los programas que más he extrañado es [CellWriter](https://github.com/r
 
 ## Estado
 
-Fase 8: el producto A queda cerrado. Hay un hueco `AiAssist` con implementación nula; la escritura no depende de Ollama. La IA sigue apagada.
+Fase 9: la IA es optativa. Con `ai.enabled = true` y modo `text`, Ollama puede proponer una corrección; si falla o se rechaza, se envía el texto local. Por defecto sigue apagada.
 
 ## Compilar
 
