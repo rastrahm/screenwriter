@@ -4,7 +4,7 @@ Uno de los programas que más he extrañado es [CellWriter](https://github.com/r
 
 ## Estado
 
-Fase 3: el panel captura tinta de ratón y lápiz. Todavía no reconoce caracteres.
+Fase 4: el panel entrena caracteres y guarda el perfil de forma atómica. Todavía no reconoce la escritura.
 
 ## Compilar
 
