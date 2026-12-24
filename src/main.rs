@@ -1,4 +1,4 @@
-//! ScreenWriter — fase 4: entrenamiento y perfil atómico.
+//! ScreenWriter — fase 5: reconocimiento local de trazos.
 
 use std::env;
 use std::process::ExitCode;
@@ -83,7 +83,7 @@ fn print_help() {
     println!(
         "\
 {name} {version}
-Panel de escritura a mano (fase 4: entrenamiento).
+Panel de escritura a mano (fase 5: reconocimiento).
 
 Uso:
   screenwriter [--help | --version | --headless]

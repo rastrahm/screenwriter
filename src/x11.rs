@@ -24,6 +24,32 @@ pub fn window_origin(xid: u32) -> Option<(i32, i32)> {
     window_origin_inner(xid).ok()
 }
 
+/// Posición del puntero en la raíz X11. Coincide con el cursor que ve el usuario.
+pub fn pointer_position() -> Option<(i32, i32)> {
+    pointer_position_inner().ok()
+}
+
+fn pointer_position_inner() -> Result<(i32, i32), Box<dyn std::error::Error>> {
+    let (conn, screen_num) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen_num].root;
+    let reply = conn.query_pointer(root)?.reply()?;
+    Ok((i32::from(reply.root_x), i32::from(reply.root_y)))
+}
+
+/// Tamaño del escritorio virtual X11.
+pub fn desktop_size() -> Option<(i32, i32)> {
+    desktop_size_inner().ok()
+}
+
+fn desktop_size_inner() -> Result<(i32, i32), Box<dyn std::error::Error>> {
+    let (conn, screen_num) = x11rb::connect(None)?;
+    let screen = &conn.setup().roots[screen_num];
+    Ok((
+        i32::from(screen.width_in_pixels),
+        i32::from(screen.height_in_pixels),
+    ))
+}
+
 fn window_origin_inner(xid: u32) -> Result<(i32, i32), Box<dyn std::error::Error>> {
     let (conn, screen_num) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen_num].root;
