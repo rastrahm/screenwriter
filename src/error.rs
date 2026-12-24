@@ -115,6 +115,9 @@ pub enum Error {
     #[error("E-ARR-02: no se pudo resolver HOME ni XDG_CONFIG_HOME / XDG_DATA_HOME")]
     NoHome,
 
+    #[error("E-ARR-06: el toolkit gráfico no inició ({message})")]
+    Toolkit { message: String },
+
     #[error("{code}: {message}")]
     Fatal { code: ErrorCode, message: String },
 }
@@ -124,6 +127,7 @@ impl Error {
         match self {
             Self::NoDisplay => ErrorCode::Arr01,
             Self::Directories { .. } | Self::NoHome => ErrorCode::Arr02,
+            Self::Toolkit { .. } => ErrorCode::Arr06,
             Self::Fatal { code, .. } => *code,
         }
     }

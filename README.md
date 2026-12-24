@@ -4,7 +4,7 @@ Uno de los programas que más he extrañado es [CellWriter](https://github.com/r
 
 ## Estado
 
-Fase 1: el programa arranca, escribe la configuración por defecto y lee el perfil. El panel de escritura todavía no está implementado.
+Fase 2: el programa abre un panel always-on-top con la cuadrícula vacía. Todavía no captura tinta ni reconoce caracteres.
 
 ## Compilar
 
@@ -16,6 +16,6 @@ cargo test
 cargo run
 ```
 
-El primer `cargo run` crea `~/.config/screenwriter/config.toml`. La IA queda apagada.
+El primer `cargo run` crea `~/.config/screenwriter/config.toml` y abre el panel. `cargo run -- --headless` arranca sin ventana. La IA queda apagada.
 
 Detalle: [doc/15-instalacion-rust.md](doc/15-instalacion-rust.md).
