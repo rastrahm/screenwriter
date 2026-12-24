@@ -1,0 +1,81 @@
+# ScreenWriter — panel de escritura a mano en Rust
+# Binario de aplicación: Cargo.lock SÍ se versiona.
+
+# --- Rust / Cargo ---
+/target/
+**/*.rs.bk
+*.pdb
+
+# --- Perfil, entrenamiento y datos de usuario ---
+# El perfil vive en ~/.local/share/screenwriter o ~/.config/screenwriter.
+# Estas reglas cubren copias locales accidentales dentro del repo.
+*.profile
+*.profile.bak
+/data/local/
+/samples/private/
+/training/private/
+
+# --- Modelos de IA (opcionales; nunca se versionan) ---
+/models/
+*.onnx
+*.gguf
+*.safetensors
+*.pth
+*.pt
+*.bin
+.cache/
+huggingface/
+
+# --- Secretos y endpoints ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+secrets.toml
+
+# --- Logs y diagnóstico ---
+*.log
+/logs/
+cellwriter.log
+screenwriter.log
+
+# --- Cobertura, benches y artefactos de prueba ---
+/coverage/
+/tarpaulin-report.html
+lcov.info
+*.profraw
+*.profdata
+/criterion/
+
+# --- Empaquetado ---
+/dist/
+/debian/*.debhelper
+/debian/screenwriter/
+*.AppImage
+*.flatpak
+*.snap
+
+# --- IDE y editor ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.cursor/
+*.iml
+
+# --- Sistema ---
+.DS_Store
+Thumbs.db
+.directory
+
+# --- Graphify / herramientas de análisis local ---
+graphify-out/
+
+# --- Temporales ---
+/tmp/
+*.tmp
+*.temp
+.nfs*
