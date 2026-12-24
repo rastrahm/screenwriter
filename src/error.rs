@@ -39,6 +39,18 @@ pub enum ErrorCode {
     Rec04,
     Rec05,
     Rec06,
+    Env01,
+    Env02,
+    Env03,
+    Env04,
+    Env05,
+    Env06,
+    Env07,
+    Env08,
+    Env09,
+    Env10,
+    Env11,
+    Cie02,
     Cfg01,
     Cfg03,
 }
@@ -70,6 +82,18 @@ impl ErrorCode {
             Self::Rec04 => "E-REC-04",
             Self::Rec05 => "E-REC-05",
             Self::Rec06 => "E-REC-06",
+            Self::Env01 => "E-ENV-01",
+            Self::Env02 => "E-ENV-02",
+            Self::Env03 => "E-ENV-03",
+            Self::Env04 => "E-ENV-04",
+            Self::Env05 => "E-ENV-05",
+            Self::Env06 => "E-ENV-06",
+            Self::Env07 => "E-ENV-07",
+            Self::Env08 => "E-ENV-08",
+            Self::Env09 => "E-ENV-09",
+            Self::Env10 => "E-ENV-10",
+            Self::Env11 => "E-ENV-11",
+            Self::Cie02 => "E-CIE-02",
             Self::Cfg01 => "E-CFG-01",
             Self::Cfg03 => "E-CFG-03",
         }
@@ -87,7 +111,11 @@ impl ErrorCode {
             | Self::Rec01
             | Self::Rec02
             | Self::Rec03
-            | Self::Rec06 => Severity::Cell,
+            | Self::Rec06
+            | Self::Env01
+            | Self::Env06
+            | Self::Env10
+            | Self::Env11 => Severity::Cell,
             Self::Arr04
             | Self::Arr05
             | Self::Cfg01
@@ -95,8 +123,14 @@ impl ErrorCode {
             | Self::Ent05
             | Self::Ent06
             | Self::Ent07
-            | Self::Rec05 => Severity::Notice,
-            Self::Ent04 | Self::Rec04 => Severity::Degrade,
+            | Self::Rec05
+            | Self::Env07
+            | Self::Env08
+            | Self::Env09
+            | Self::Cie02 => Severity::Notice,
+            Self::Ent04 | Self::Rec04 | Self::Env02 | Self::Env03 | Self::Env04 | Self::Env05 => {
+                Severity::Degrade
+            }
         }
     }
 

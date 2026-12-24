@@ -4,7 +4,7 @@ Uno de los programas que más he extrañado es [CellWriter](https://github.com/r
 
 ## Estado
 
-Fase 5: el panel reconoce cada celda comparando trazos con las muestras entrenadas, muestra candidatos y marca las celdas dudosas. Todavía no envía el texto a otra aplicación.
+Fase 6: el panel reconoce cada celda y Enter envía el texto a la aplicación X11 con foco, incluidos `ñ` y `¿`. La IA sigue apagada.
 
 ## Compilar
 
