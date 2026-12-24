@@ -73,7 +73,7 @@ pub fn format_report(report: &BootReport) -> String {
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION")
     ));
-    out.push_str("Fase 3: tinta lista.\n");
+    out.push_str("Fase 4: entrenamiento listo.\n");
     out.push_str(&format!("config: {}\n", report.paths.config_file.display()));
     out.push_str(&format!(
         "perfil: {} ({})\n",
@@ -89,7 +89,7 @@ pub fn format_report(report: &BootReport) -> String {
         }
     ));
     if report.first_run() {
-        out.push_str("primer arranque: hará falta entrenamiento cuando exista el panel.\n");
+        out.push_str("primer arranque: se abre el modo entrenamiento.\n");
     }
     if report.wrote_config {
         out.push_str("se escribió config.toml con los valores por defecto.\n");
