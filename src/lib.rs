@@ -5,6 +5,7 @@ pub mod app;
 pub mod config;
 pub mod error;
 pub mod grid;
+pub mod ibus;
 pub mod inject;
 pub mod ink;
 pub mod ipc;

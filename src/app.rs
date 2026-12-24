@@ -5,6 +5,7 @@ use std::env;
 use crate::ai;
 use crate::config::{self, Config};
 use crate::error::{Error, Warning};
+use crate::ibus;
 use crate::paths::Paths;
 use crate::profile::{self, ProfileLoad, ProfileState};
 
@@ -17,6 +18,8 @@ pub struct BootReport {
     pub warnings: Vec<Warning>,
     pub wrote_config: bool,
     pub ai_on: bool,
+    pub ibus_daemon: bool,
+    pub ibus_engine: bool,
 }
 
 impl BootReport {
@@ -59,6 +62,18 @@ pub fn bootstrap_with_paths(paths: Paths) -> Result<BootReport, Error> {
     warnings.extend(profile.warnings.clone());
     let ai_choice = ai::choose_assist(&config_load.config);
     warnings.extend(ai_choice.warnings);
+    let ibus_probe = ibus::probe(&config_load.config.ibus.engine_name);
+    if config_load.config.ibus.enabled && !ibus_probe.daemon {
+        warnings.push(Warning::new(
+            crate::error::ErrorCode::Ib01,
+            "IBus no está en ejecución; panel autónomo",
+        ));
+    } else if config_load.config.ibus.enabled && ibus_probe.daemon && !ibus_probe.engine_listed {
+        warnings.push(Warning::new(
+            crate::error::ErrorCode::Ib02,
+            "el motor screenwriter no está registrado en IBus",
+        ));
+    }
 
     Ok(BootReport {
         paths,
@@ -67,6 +82,8 @@ pub fn bootstrap_with_paths(paths: Paths) -> Result<BootReport, Error> {
         warnings,
         wrote_config: config_load.wrote_defaults,
         ai_on: ai_choice.assist.enabled(),
+        ibus_daemon: ibus_probe.daemon,
+        ibus_engine: ibus_probe.engine_listed,
     })
 }
 
@@ -78,7 +95,7 @@ pub fn format_report(report: &BootReport) -> String {
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION")
     ));
-    out.push_str("Fase 9: IA optativa lista.\n");
+    out.push_str("Fase 10: motor IBus y respaldo autónomo.\n");
     out.push_str(&format!("config: {}\n", report.paths.config_file.display()));
     out.push_str(&format!(
         "perfil: {} ({})\n",
@@ -88,6 +105,16 @@ pub fn format_report(report: &BootReport) -> String {
     out.push_str(&format!(
         "IA: {}\n",
         if report.ai_on { "activa" } else { "apagada" }
+    ));
+    out.push_str(&format!(
+        "IBus: {}\n",
+        if report.ibus_engine {
+            "motor registrado"
+        } else if report.ibus_daemon {
+            "demonio activo"
+        } else {
+            "ausente"
+        }
     ));
     if report.first_run() {
         out.push_str("primer arranque: se abre el modo entrenamiento.\n");

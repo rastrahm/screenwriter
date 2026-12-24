@@ -25,6 +25,7 @@ pub enum PanelCmd {
     Show,
     Hide,
     Toggle,
+    Quit,
 }
 
 /// Resultado de reclamar el proceso dueño del panel.
@@ -101,6 +102,7 @@ pub fn parse_commands(input: &str) -> (Vec<PanelCmd>, Vec<String>) {
             "S" | "s" => commands.push(PanelCmd::Show),
             "H" | "h" => commands.push(PanelCmd::Hide),
             "T" | "t" => commands.push(PanelCmd::Toggle),
+            "Q" | "q" => commands.push(PanelCmd::Quit),
             other if other.len() == 1 => unknown.push(other.to_string()),
             other => {
                 for ch in other.chars() {
@@ -108,6 +110,7 @@ pub fn parse_commands(input: &str) -> (Vec<PanelCmd>, Vec<String>) {
                         'S' | 's' => commands.push(PanelCmd::Show),
                         'H' | 'h' => commands.push(PanelCmd::Hide),
                         'T' | 't' => commands.push(PanelCmd::Toggle),
+                        'Q' | 'q' => commands.push(PanelCmd::Quit),
                         _ => unknown.push(ch.to_string()),
                     }
                 }
@@ -119,6 +122,15 @@ pub fn parse_commands(input: &str) -> (Vec<PanelCmd>, Vec<String>) {
 
 /// Reclama la instancia única y, si corresponde, crea el FIFO.
 pub fn claim(config: &Config, paths: &Paths) -> Claim {
+    claim_with(config, paths, false)
+}
+
+/// El motor IBus toma el panel: si hay otra instancia, le pide que salga.
+pub fn claim_for_ibus(config: &Config, paths: &Paths) -> Claim {
+    claim_with(config, paths, true)
+}
+
+fn claim_with(config: &Config, paths: &Paths, ibus_takeover: bool) -> Claim {
     let mut warnings = Vec::new();
     let fifo = resolve_fifo_path(config, paths);
     let lock_path = paths.data_dir.join(LOCK_NAME);
@@ -126,6 +138,15 @@ pub fn claim(config: &Config, paths: &Paths) -> Claim {
     let lock = if config.app.single_instance {
         match try_lock(&lock_path) {
             Ok(file) => Some(file),
+            Err(LockError::Busy) if ibus_takeover => {
+                if config.ipc.enabled {
+                    let _ = send_command(&fifo, b'Q');
+                }
+                match wait_for_lock(&lock_path) {
+                    Ok(file) => Some(file),
+                    Err(_) => return Claim::AlreadyRunning,
+                }
+            }
             Err(LockError::Busy) => {
                 if config.ipc.enabled {
                     let _ = send_command(&fifo, b'S');
@@ -217,6 +238,20 @@ pub fn send_command(fifo: &Path, cmd: u8) -> io::Result<()> {
 enum LockError {
     Busy,
     Io(io::Error),
+}
+
+fn wait_for_lock(path: &Path) -> Result<File, LockError> {
+    let mut last = LockError::Busy;
+    for _ in 0..40 {
+        match try_lock(path) {
+            Ok(file) => return Ok(file),
+            Err(err) => {
+                last = err;
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+    Err(last)
 }
 
 fn try_lock(path: &Path) -> Result<File, LockError> {
@@ -334,6 +369,8 @@ mod tests {
         let (cmds, unknown) = parse_commands("S\nH T\nZ\n");
         assert_eq!(cmds, vec![PanelCmd::Show, PanelCmd::Hide, PanelCmd::Toggle]);
         assert_eq!(unknown, vec!["Z".to_string()]);
+        let (quit, _) = parse_commands("Q");
+        assert_eq!(quit, vec![PanelCmd::Quit]);
     }
 
     #[test]

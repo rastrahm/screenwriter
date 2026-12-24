@@ -275,7 +275,10 @@ fn planned_sinks(mode: &str, notices: &mut Vec<String>) -> Vec<Box<dyn TextSink>
         "ydotool" => vec![Box::new(YdoToolSink)],
         "clipboard" => vec![Box::new(ClipboardSink)],
         "ibus" => {
-            notices.push("IBus llega en la fase 10; se usa el respaldo autónomo".into());
+            notices.push(format!(
+                "{}: IBus no está activo; se usa el respaldo autónomo",
+                ErrorCode::Ib01
+            ));
             auto_sinks(notices)
         }
         _ => auto_sinks(notices),

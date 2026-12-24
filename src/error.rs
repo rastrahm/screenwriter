@@ -71,6 +71,11 @@ pub enum ErrorCode {
     Ia15,
     Ia16,
     Ia17,
+    Ib01,
+    Ib02,
+    Ib03,
+    Ib04,
+    Ib05,
     Cfg01,
     Cfg03,
 }
@@ -134,6 +139,11 @@ impl ErrorCode {
             Self::Ia15 => "E-IA-15",
             Self::Ia16 => "E-IA-16",
             Self::Ia17 => "E-IA-17",
+            Self::Ib01 => "E-IB-01",
+            Self::Ib02 => "E-IB-02",
+            Self::Ib03 => "E-IB-03",
+            Self::Ib04 => "E-IB-04",
+            Self::Ib05 => "E-IB-05",
             Self::Cfg01 => "E-CFG-01",
             Self::Cfg03 => "E-CFG-03",
         }
@@ -153,7 +163,10 @@ impl ErrorCode {
             | Self::Ia02
             | Self::Ia03
             | Self::Ia04
-            | Self::Ia05 => Severity::Degrade,
+            | Self::Ia05
+            | Self::Ib01
+            | Self::Ib02
+            | Self::Ib05 => Severity::Degrade,
             Self::Per04
             | Self::Ent01
             | Self::Ent02
@@ -171,7 +184,8 @@ impl ErrorCode {
             | Self::Ia13
             | Self::Ia15
             | Self::Ia16
-            | Self::Ia17 => Severity::Cell,
+            | Self::Ia17
+            | Self::Ib03 => Severity::Cell,
             Self::Arr04
             | Self::Arr05
             | Self::Cfg01
@@ -190,7 +204,8 @@ impl ErrorCode {
             | Self::Ia10
             | Self::Ia11
             | Self::Ia12
-            | Self::Ia14 => Severity::Notice,
+            | Self::Ia14
+            | Self::Ib04 => Severity::Notice,
             Self::Ent04 | Self::Rec04 | Self::Env02 | Self::Env03 | Self::Env04 | Self::Env05 => {
                 Severity::Degrade
             }

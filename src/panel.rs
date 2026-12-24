@@ -18,7 +18,8 @@ use crate::app::BootReport;
 use crate::config::Config;
 use crate::error::{Error, ErrorCode};
 use crate::grid::Grid;
-use crate::inject::{self, FocusSnapshot};
+use crate::ibus::EngineHandle;
+use crate::inject::{self, FocusSnapshot, SendReport};
 use crate::ink::{InkCollector, Point, PointerKind, Stroke, StrokeEnd};
 use crate::ipc::{PanelCmd, PrimaryInstance};
 use crate::profile;
@@ -54,10 +55,15 @@ struct PanelUi {
     closing: Cell<bool>,
     last_foreign: Rc<Cell<u32>>,
     sending: Cell<bool>,
+    ibus: Option<EngineHandle>,
 }
 
 /// Abre el panel y entra en el bucle GTK.
-pub fn run(report: BootReport, instance: PrimaryInstance) -> Result<(), Error> {
+pub fn run(
+    report: BootReport,
+    instance: PrimaryInstance,
+    ibus: Option<EngineHandle>,
+) -> Result<(), Error> {
     let app = gtk::Application::builder()
         .application_id(APP_ID)
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
@@ -67,8 +73,9 @@ pub fn run(report: BootReport, instance: PrimaryInstance) -> Result<(), Error> {
     let mut instance = instance;
     let commands = instance.take_commands();
     let commands = Rc::new(RefCell::new(commands));
+    let ibus = ibus.clone();
     app.connect_activate(move |app| {
-        if let Err(err) = build_window(app, Rc::clone(&report)) {
+        if let Err(err) = build_window(app, Rc::clone(&report), ibus.clone()) {
             eprintln!("{err}");
             app.quit();
             return;
@@ -93,7 +100,11 @@ pub fn run(report: BootReport, instance: PrimaryInstance) -> Result<(), Error> {
     }
 }
 
-fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Error> {
+fn build_window(
+    app: &gtk::Application,
+    report: Rc<BootReport>,
+    ibus: Option<EngineHandle>,
+) -> Result<(), Error> {
     let grid = Grid::from_config(&report.config.grid);
     let grid_w = grid.pixel_width() as i32 + PAD * 2;
     let grid_h = grid.pixel_height() as i32 + PAD * 2;
@@ -172,6 +183,7 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
         closing: Cell::new(false),
         last_foreign: Rc::new(Cell::new(0u32)),
         sending: Cell::new(false),
+        ibus,
     });
     build_write_controls(&ui);
     build_train_controls(&ui);
@@ -187,6 +199,14 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
     bind_pointer_input(&area, Rc::clone(&ui));
     bind_candidate_menu(&area, Rc::clone(&ui));
     start_tablet_reader(Rc::clone(&ui));
+    if ui.ibus.is_some() {
+        let ui_ibus = Rc::clone(&ui);
+        glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
+            let notice = ui_ibus.notice.borrow().clone();
+            set_notice(&ui_ibus, &notice);
+            glib::ControlFlow::Continue
+        });
+    }
 
     let hints = report.config.window.clone();
     let width = grid_w.max(640) as u32;
@@ -279,6 +299,7 @@ fn apply_panel_cmd(window: &gtk::ApplicationWindow, cmd: PanelCmd) {
                 show_panel(window);
             }
         }
+        PanelCmd::Quit => window.close(),
     }
 }
 
@@ -632,6 +653,7 @@ fn recognize_cell(ui: &Rc<PanelUi>, index: usize) {
     ui.grid.borrow_mut().apply_recognition(index, result);
     set_notice(ui, &notice);
     ui.area.queue_draw();
+    sync_preedit(ui);
 }
 
 fn recognition_notice(result: &crate::recognize::Recognition) -> String {
@@ -700,6 +722,7 @@ fn show_candidates(widget: Option<&gtk::Widget>, ui: &Rc<PanelUi>, index: usize,
                 set_notice(&ui_pick, "E-REC-06: candidato fuera de juego");
             }
             ui_pick.area.queue_draw();
+            sync_preedit(&ui_pick);
             popover_pick.popdown();
         });
         list.append(&button);
@@ -713,6 +736,7 @@ fn show_candidates(widget: Option<&gtk::Widget>, ui: &Rc<PanelUi>, index: usize,
         ui_clear.grid.borrow_mut().clear_cell(index);
         set_notice(&ui_clear, "celda limpia");
         ui_clear.area.queue_draw();
+        sync_preedit(&ui_clear);
         popover_clear.popdown();
     });
     list.append(&clear);
@@ -1118,21 +1142,26 @@ fn ask_password_then_send(ui: &Rc<PanelUi>, text: String, close_after: bool) {
 }
 
 fn finish_send(ui: &Rc<PanelUi>, text: &str, close_after: bool) {
-    let panel = panel_xid(&ui.window).unwrap_or(0);
-    if !ui.config.window.steal_focus {
-        restore_foreign_focus(&ui.last_foreign, &ui.window);
-    }
-    let report = inject::deliver(
-        text,
-        FocusSnapshot {
-            panel,
-            last_foreign: ui.last_foreign.get(),
-        },
-        &ui.config.inject,
-    );
+    let report = if ibus_owns_text(ui) {
+        commit_ibus(ui, text)
+    } else {
+        let panel = panel_xid(&ui.window).unwrap_or(0);
+        if !ui.config.window.steal_focus {
+            restore_foreign_focus(&ui.last_foreign, &ui.window);
+        }
+        inject::deliver(
+            text,
+            FocusSnapshot {
+                panel,
+                last_foreign: ui.last_foreign.get(),
+            },
+            &ui.config.inject,
+        )
+    };
     if report.complete() {
         ui.grid.borrow_mut().clear_all();
         ui.area.queue_draw();
+        sync_preedit(ui);
     }
     set_notice(ui, &report.status_line());
     ui.sending.set(false);
@@ -1142,6 +1171,38 @@ fn finish_send(ui: &Rc<PanelUi>, text: &str, close_after: bool) {
     } else if !ui.config.window.steal_focus {
         schedule_restore_focus(&ui.last_foreign, &ui.window);
     }
+}
+
+fn ibus_owns_text(ui: &PanelUi) -> bool {
+    ui.ibus.as_ref().is_some_and(EngineHandle::owns_text)
+}
+
+fn commit_ibus(ui: &PanelUi, text: &str) -> SendReport {
+    let Some(engine) = ui.ibus.as_ref() else {
+        return SendReport::failed(ErrorCode::Ib03, "no hay motor IBus");
+    };
+    match engine.commit(text) {
+        Ok(()) => SendReport {
+            outcome: inject::SendOutcome::Complete {
+                chars: text.chars().count(),
+            },
+            notices: vec!["commit IBus".into()],
+            sink: Some("ibus"),
+        },
+        Err(err) => SendReport::failed(err.code, err.message),
+    }
+}
+
+fn sync_preedit(ui: &PanelUi) {
+    let Some(engine) = ui.ibus.as_ref() else {
+        return;
+    };
+    if ui.train_mode.get() {
+        engine.hide_preedit();
+        return;
+    }
+    let text = inject::prepare_text(&ui.grid.borrow().text(), ui.config.inject.trailing_space);
+    engine.set_preedit(&text);
 }
 
 fn enter_train_mode(ui: &PanelUi) {
@@ -1272,7 +1333,7 @@ fn pointer_kind(gesture: &gtk::GestureDrag) -> PointerKind {
 fn set_notice(ui: &PanelUi, text: &str) {
     *ui.notice.borrow_mut() = text.to_string();
     ui.status.set_text(&format!(
-        "Fase 9 · {} {}×{} · {} · IA {}",
+        "Fase 10 · {} {}×{} · {} · IA {} · {}",
         if ui.train_mode.get() {
             "entrenamiento"
         } else {
@@ -1281,8 +1342,19 @@ fn set_notice(ui: &PanelUi, text: &str) {
         ui.config.grid.cols,
         ui.config.grid.rows,
         text,
-        if ui.ai.enabled() { "activa" } else { "apagada" }
+        if ui.ai.enabled() { "activa" } else { "apagada" },
+        ibus_label(ui)
     ));
+}
+
+fn ibus_label(ui: &PanelUi) -> &'static str {
+    if ibus_owns_text(ui) {
+        "IBus"
+    } else if ui.ibus.is_some() {
+        "IBus en espera"
+    } else {
+        "panel autónomo"
+    }
 }
 
 fn panel_xid(window: &gtk::ApplicationWindow) -> Option<u32> {
@@ -1373,11 +1445,16 @@ fn apply_native_hints(
 
 fn status_text(report: &BootReport, notice: &str) -> String {
     format!(
-        "Fase 9 · panel {}×{} · {} · IA {}",
+        "Fase 10 · panel {}×{} · {} · IA {} · {}",
         report.config.grid.cols,
         report.config.grid.rows,
         notice,
-        if report.ai_on { "activa" } else { "apagada" }
+        if report.ai_on { "activa" } else { "apagada" },
+        if report.ibus_engine {
+            "IBus"
+        } else {
+            "panel autónomo"
+        }
     )
 }
 
