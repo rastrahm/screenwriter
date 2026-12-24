@@ -19,6 +19,18 @@ pub struct PanelHints<'a> {
     pub height: u32,
 }
 
+/// Origen de la ventana cliente respecto de la raíz X11.
+pub fn window_origin(xid: u32) -> Option<(i32, i32)> {
+    window_origin_inner(xid).ok()
+}
+
+fn window_origin_inner(xid: u32) -> Result<(i32, i32), Box<dyn std::error::Error>> {
+    let (conn, screen_num) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen_num].root;
+    let reply = conn.translate_coordinates(xid, root, 0, 0)?.reply()?;
+    Ok((i32::from(reply.dst_x), i32::from(reply.dst_y)))
+}
+
 /// Aplica always-on-top, tipo utility y posición. Fallar no aborta el panel.
 pub fn apply_panel_hints(xid: u32, hints: &PanelHints<'_>) {
     if let Err(err) = apply_panel_hints_inner(xid, hints) {
