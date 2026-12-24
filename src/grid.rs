@@ -86,6 +86,19 @@ impl Grid {
         (x0, y0, x0 + size, y0 + size)
     }
 
+    pub fn clear_cell(&mut self, index: usize) {
+        if let Some(cell) = self.cells.get_mut(index) {
+            cell.strokes.clear();
+        }
+    }
+
+    pub fn take_strokes(&mut self, index: usize) -> Vec<Stroke> {
+        self.cells
+            .get_mut(index)
+            .map(|cell| std::mem::take(&mut cell.strokes))
+            .unwrap_or_default()
+    }
+
     /// Guarda el trazo en la celda. `false` si se alcanzó el tope.
     pub fn push_stroke(&mut self, index: usize, stroke: Stroke, max_strokes: u32) -> bool {
         let Some(cell) = self.cells.get_mut(index) else {

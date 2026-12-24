@@ -34,4 +34,4 @@ La IA es **optativa**. El camino crítico (trazo → carácter → inyección) f
 
 ## Estado actual
 
-Fase 3 deja la captura de tinta: puntos, presión, rechazo de hover y de toques accidentales. El entrenamiento llega en la fase 4.
+Fase 4 deja el modo entrenamiento, las muestras por carácter y el guardado atómico con `.bak`. El reconocimiento llega en la fase 5.

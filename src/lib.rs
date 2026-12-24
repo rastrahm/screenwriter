@@ -9,4 +9,5 @@ pub mod panel;
 pub mod paths;
 pub mod profile;
 pub mod tablet;
+pub mod train;
 pub mod x11;

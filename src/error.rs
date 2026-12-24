@@ -26,6 +26,13 @@ pub enum ErrorCode {
     Per03,
     Per04,
     Per05,
+    Ent01,
+    Ent02,
+    Ent03,
+    Ent04,
+    Ent05,
+    Ent06,
+    Ent07,
     Cfg01,
     Cfg03,
 }
@@ -44,6 +51,13 @@ impl ErrorCode {
             Self::Per03 => "E-PER-03",
             Self::Per04 => "E-PER-04",
             Self::Per05 => "E-PER-05",
+            Self::Ent01 => "E-ENT-01",
+            Self::Ent02 => "E-ENT-02",
+            Self::Ent03 => "E-ENT-03",
+            Self::Ent04 => "E-ENT-04",
+            Self::Ent05 => "E-ENT-05",
+            Self::Ent06 => "E-ENT-06",
+            Self::Ent07 => "E-ENT-07",
             Self::Cfg01 => "E-CFG-01",
             Self::Cfg03 => "E-CFG-03",
         }
@@ -55,8 +69,15 @@ impl ErrorCode {
             Self::Arr03 | Self::Per01 | Self::Per02 | Self::Per03 | Self::Per05 | Self::Cfg03 => {
                 Severity::Degrade
             }
-            Self::Per04 => Severity::Cell,
-            Self::Arr04 | Self::Arr05 | Self::Cfg01 => Severity::Notice,
+            Self::Per04 | Self::Ent01 | Self::Ent02 => Severity::Cell,
+            Self::Arr04
+            | Self::Arr05
+            | Self::Cfg01
+            | Self::Ent03
+            | Self::Ent05
+            | Self::Ent06
+            | Self::Ent07 => Severity::Notice,
+            Self::Ent04 => Severity::Degrade,
         }
     }
 

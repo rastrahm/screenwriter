@@ -1,6 +1,7 @@
-//! Panel GTK4: ventana always-on-top, sin robar el foco, con captura de tinta.
+//! Panel GTK4: ventana always-on-top, sin robar el foco, tinta y entrenamiento.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +17,9 @@ use crate::config::Config;
 use crate::error::{Error, ErrorCode};
 use crate::grid::Grid;
 use crate::ink::{InkCollector, Point, PointerKind, Stroke, StrokeEnd};
+use crate::profile;
 use crate::tablet::{self, TabletSample};
+use crate::train::{TrainError, Trainer};
 
 const APP_ID: &str = "ar.screenwriter.Panel";
 const PAD: i32 = 10;
@@ -24,13 +27,20 @@ const PAD: i32 = 10;
 struct PanelUi {
     grid: RefCell<Grid>,
     ink: RefCell<InkCollector>,
+    trainer: RefCell<Trainer>,
+    train_mode: Cell<bool>,
     config: Config,
+    profile_path: PathBuf,
+    backup_path: PathBuf,
     status: gtk::Label,
+    prompt: gtk::Label,
+    train_box: gtk::Box,
     area: gtk::DrawingArea,
     window: gtk::ApplicationWindow,
     started: Instant,
     notice: RefCell<String>,
     tablet_contact: Cell<bool>,
+    closing: Cell<bool>,
 }
 
 /// Abre el panel y entra en el bucle GTK. Todavía no reconoce tinta.
@@ -64,11 +74,13 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
     let grid_w = grid.pixel_width() as i32 + PAD * 2;
     let grid_h = grid.pixel_height() as i32 + PAD * 2;
 
+    let start_train = report.first_run() && report.config.train.required_on_first_run;
+    let train_extra = if start_train { 188 } else { 36 };
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title("ScreenWriter")
-        .default_width(grid_w)
-        .default_height(grid_h + 36)
+        .default_width(grid_w.max(640))
+        .default_height(grid_h + train_extra)
         .resizable(false)
         .build();
 
@@ -89,22 +101,43 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
     status.set_margin_bottom(6);
     status.set_focusable(false);
 
+    let prompt = gtk::Label::new(None);
+    prompt.set_xalign(0.0);
+    prompt.set_margin_start(PAD);
+    prompt.set_focusable(false);
+
+    let train_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let layout = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    layout.append(&train_box);
     layout.append(&area);
     layout.append(&status);
     window.set_child(Some(&layout));
 
+    let trainer = Trainer::new(
+        report.profile.profile.clone(),
+        &report.config.recognize.charset,
+        &report.config.train,
+    );
     let ui = Rc::new(PanelUi {
         grid: RefCell::new(grid),
         ink: RefCell::new(InkCollector::from_config(&report.config.ink)),
+        trainer: RefCell::new(trainer),
+        train_mode: Cell::new(start_train),
         config: report.config.clone(),
+        profile_path: report.paths.profile_file.clone(),
+        backup_path: report.paths.profile_backup.clone(),
         status: status.clone(),
+        prompt: prompt.clone(),
+        train_box: train_box.clone(),
         area: area.clone(),
         window: window.clone(),
         started: Instant::now(),
         notice: RefCell::new("lista".into()),
         tablet_contact: Cell::new(false),
+        closing: Cell::new(false),
     });
+    build_train_controls(&ui);
+    apply_mode(&ui);
 
     area.set_draw_func({
         let ui = Rc::clone(&ui);
@@ -117,8 +150,8 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
     start_tablet_reader(Rc::clone(&ui));
 
     let hints = report.config.window.clone();
-    let width = grid_w as u32;
-    let height = (grid_h + 36) as u32;
+    let width = grid_w.max(640) as u32;
+    let height = (grid_h + train_extra) as u32;
     let steal_focus = hints.steal_focus;
     let last_foreign = Rc::new(Cell::new(0u32));
 
@@ -169,6 +202,11 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
         });
         window.add_controller(click);
     }
+
+    window.connect_close_request({
+        let ui = Rc::clone(&ui);
+        move |window| on_close_request(&ui, window)
+    });
 
     if report.config.app.start_hidden {
         window.set_visible(false);
@@ -401,9 +439,255 @@ fn finish_stroke(ui: &PanelUi) {
 }
 
 fn reapply_window_hints(ui: &PanelUi) {
-    let width = ui.area.content_width().max(1) as u32;
-    let height = (ui.area.content_height() + 36).max(1) as u32;
+    let width = ui.window.width().max(1) as u32;
+    let height = ui.window.height().max(1) as u32;
     apply_native_hints(&ui.window, &ui.config.window, width, height);
+}
+
+fn build_train_controls(ui: &Rc<PanelUi>) {
+    ui.train_box.append(&ui.prompt);
+
+    let scroll = gtk::ScrolledWindow::builder()
+        .min_content_height(96)
+        .max_content_height(96)
+        .hexpand(true)
+        .build();
+    let chars = gtk::FlowBox::new();
+    chars.set_selection_mode(gtk::SelectionMode::None);
+    chars.set_max_children_per_line(16);
+    chars.set_homogeneous(true);
+    for ch in ui.trainer.borrow().charset.clone() {
+        let button = gtk::Button::with_label(&ch.to_string());
+        button.set_focusable(false);
+        let ui_ch = Rc::clone(ui);
+        button.connect_clicked(move |_| {
+            if ui_ch.trainer.borrow_mut().begin(ch) {
+                clear_training_ink(&ui_ch);
+                refresh_prompt(&ui_ch);
+            } else {
+                set_notice(&ui_ch, "E-ENT-06: carácter fuera de juego");
+            }
+        });
+        chars.insert(&button, -1);
+    }
+    scroll.set_child(Some(&chars));
+    ui.train_box.append(&scroll);
+
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    buttons.set_margin_start(PAD);
+    buttons.set_margin_end(PAD);
+    let save = gtk::Button::with_label("Guardar muestra");
+    let clear = gtk::Button::with_label("Limpiar");
+    let next = gtk::Button::with_label("Siguiente");
+    let reset = gtk::Button::with_label("Reiniciar carácter");
+    let write = gtk::Button::with_label("Escritura");
+    for button in [&save, &clear, &next, &reset, &write] {
+        button.set_focusable(false);
+        buttons.append(button);
+    }
+    ui.train_box.append(&buttons);
+
+    save.connect_clicked({
+        let ui = Rc::clone(ui);
+        move |_| commit_current_sample(&ui)
+    });
+    clear.connect_clicked({
+        let ui = Rc::clone(ui);
+        move |_| {
+            clear_training_ink(&ui);
+            set_notice(&ui, "celda limpia");
+        }
+    });
+    next.connect_clicked({
+        let ui = Rc::clone(ui);
+        move |_| {
+            ui.trainer.borrow_mut().next_char();
+            clear_training_ink(&ui);
+            refresh_prompt(&ui);
+        }
+    });
+    reset.connect_clicked({
+        let ui = Rc::clone(ui);
+        move |_| reset_current_char(&ui)
+    });
+    write.connect_clicked({
+        let ui = Rc::clone(ui);
+        move |_| leave_train_mode(&ui)
+    });
+
+    let train_again = gtk::Button::with_label("Entrenar");
+    train_again.set_focusable(false);
+    train_again.set_halign(gtk::Align::Start);
+    train_again.set_margin_start(PAD);
+    train_again.connect_clicked({
+        let ui = Rc::clone(ui);
+        move |_| enter_train_mode(&ui)
+    });
+    ui.prompt.set_widget_name("train-prompt");
+    // El botón para volver a entrenar vive junto al estado, fuera de train_box.
+    if let Some(parent) = ui.status.parent()
+        && let Ok(layout) = parent.downcast::<gtk::Box>()
+    {
+        layout.append(&train_again);
+    }
+    train_again.set_visible(!ui.train_mode.get());
+    unsafe {
+        ui.window.set_data("train-again", train_again);
+    }
+}
+
+fn apply_mode(ui: &PanelUi) {
+    let train = ui.train_mode.get();
+    ui.train_box.set_visible(train);
+    if let Some(button) = unsafe { ui.window.data::<gtk::Button>("train-again") } {
+        unsafe { button.as_ref() }.set_visible(!train);
+    }
+    if train {
+        refresh_prompt(ui);
+        set_notice(ui, "modo entrenamiento");
+    } else {
+        set_notice(ui, "modo escritura");
+    }
+    reapply_window_hints(ui);
+}
+
+fn refresh_prompt(ui: &PanelUi) {
+    let trainer = ui.trainer.borrow();
+    ui.prompt.set_text(&format!(
+        "Entrenar «{}» · {} muestra(s) · mínimo {}",
+        trainer.current,
+        trainer.samples_of_current(),
+        ui.config.train.min_samples_per_char
+    ));
+}
+
+fn clear_training_ink(ui: &PanelUi) {
+    let len = ui.grid.borrow().len();
+    for index in 0..len {
+        ui.grid.borrow_mut().clear_cell(index);
+    }
+    ui.area.queue_draw();
+}
+
+fn commit_current_sample(ui: &PanelUi) {
+    let strokes = ui.grid.borrow_mut().take_strokes(0);
+    let result = ui.trainer.borrow_mut().commit_sample(strokes.clone());
+    match result {
+        Ok(count) => {
+            ui.area.queue_draw();
+            refresh_prompt(ui);
+            if ui.config.train.autosave {
+                persist_profile(ui);
+            }
+            set_notice(ui, &format!("muestra guardada ({count})"));
+        }
+        Err(TrainError::Empty) => {
+            set_notice(ui, "E-ENT-01: hace falta un trazo");
+        }
+        Err(TrainError::ReadOnly) => {
+            for stroke in strokes {
+                let _ = ui.grid.borrow_mut().push_stroke(0, stroke, 99);
+            }
+            set_notice(ui, "E-PER-03: perfil de solo lectura");
+        }
+        Err(TrainError::OutsideCharset) => {
+            set_notice(ui, "E-ENT-06: carácter fuera de juego");
+        }
+    }
+}
+
+fn reset_current_char(ui: &PanelUi) {
+    let (ch, trained, current_count) = {
+        let trainer = ui.trainer.borrow();
+        (
+            trainer.current,
+            trainer.profile.sample_count(),
+            trainer.samples_of_current(),
+        )
+    };
+    if trained > 0 && current_count > 0 && trained == current_count {
+        set_notice(ui, "E-ENT-07: se reinicia el último carácter entrenado");
+    }
+    ui.trainer.borrow_mut().reset_char(ch);
+    clear_training_ink(ui);
+    refresh_prompt(ui);
+    if ui.config.train.autosave {
+        persist_profile(ui);
+    }
+}
+
+fn persist_profile(ui: &PanelUi) -> bool {
+    let profile = ui.trainer.borrow().profile.clone();
+    match profile::save(
+        &profile,
+        &ui.profile_path,
+        &ui.backup_path,
+        ui.config.train.backup_on_save,
+    ) {
+        Ok(()) => {
+            ui.trainer.borrow_mut().dirty = false;
+            true
+        }
+        Err(err) => {
+            set_notice(ui, &format!("E-ENT-04: no se pudo guardar ({err})"));
+            false
+        }
+    }
+}
+
+fn enter_train_mode(ui: &PanelUi) {
+    ui.train_mode.set(true);
+    apply_mode(ui);
+}
+
+fn leave_train_mode(ui: &PanelUi) {
+    if ui.trainer.borrow().dirty && ui.config.train.autosave && !persist_profile(ui) {
+        return;
+    }
+    ui.train_mode.set(false);
+    apply_mode(ui);
+}
+
+fn on_close_request(ui: &Rc<PanelUi>, window: &gtk::ApplicationWindow) -> glib::Propagation {
+    if ui.closing.get() {
+        return glib::Propagation::Proceed;
+    }
+    if !ui.trainer.borrow().dirty {
+        if ui.train_mode.get() && ui.config.train.autosave {
+            persist_profile(ui);
+        }
+        return glib::Propagation::Proceed;
+    }
+
+    let dialog = gtk::AlertDialog::builder()
+        .message("E-ENT-05: hay muestras sin guardar")
+        .detail("¿Guardar el entrenamiento antes de cerrar?")
+        .buttons(["Guardar", "Descartar", "Cancelar"])
+        .cancel_button(2)
+        .default_button(0)
+        .modal(true)
+        .build();
+    let ui_dialog = Rc::clone(ui);
+    let parent = window.clone();
+    let window = window.clone();
+    dialog.choose(
+        Some(&parent),
+        None::<&gtk::gio::Cancellable>,
+        move |result| match result {
+            Ok(0) => {
+                if persist_profile(&ui_dialog) {
+                    ui_dialog.closing.set(true);
+                    window.close();
+                }
+            }
+            Ok(1) => {
+                ui_dialog.closing.set(true);
+                window.close();
+            }
+            _ => {}
+        },
+    );
+    glib::Propagation::Stop
 }
 
 fn stylus_point(gesture: &gtk::GestureStylus, ui: &PanelUi, x: f64, y: f64) -> Point {
@@ -447,8 +731,15 @@ fn pointer_kind(gesture: &gtk::GestureDrag) -> PointerKind {
 fn set_notice(ui: &PanelUi, text: &str) {
     *ui.notice.borrow_mut() = text.to_string();
     ui.status.set_text(&format!(
-        "Fase 3 · tinta {}×{} · {} · IA apagada",
-        ui.config.grid.cols, ui.config.grid.rows, text
+        "Fase 4 · {} {}×{} · {} · IA apagada",
+        if ui.train_mode.get() {
+            "entrenamiento"
+        } else {
+            "escritura"
+        },
+        ui.config.grid.cols,
+        ui.config.grid.rows,
+        text
     ));
 }
 
@@ -540,7 +831,7 @@ fn apply_native_hints(
 
 fn status_text(report: &BootReport, notice: &str) -> String {
     format!(
-        "Fase 3 · tinta {}×{} · {} · IA apagada",
+        "Fase 4 · panel {}×{} · {} · IA apagada",
         report.config.grid.cols, report.config.grid.rows, notice
     )
 }

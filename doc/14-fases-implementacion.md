@@ -10,7 +10,7 @@ La IA permanece optativa en todas las fases.
 | 1 | Cimientos | Config, errores, perfil vacío, arranque | Hecha |
 | 2 | Panel | Ventana y cuadrícula sin reconocer | Hecha |
 | 3 | Tinta | Trazos de lápiz y ratón | Hecha |
-| 4 | Entrenamiento | Muestras y guardado atómico | Pendiente |
+| 4 | Entrenamiento | Muestras y guardado atómico | Hecha |
 | 5 | Reconocimiento | Motor local de trazos y candidatos | Pendiente |
 | 6 | Inyección | Enter hacia la app destino en X11 | Pendiente |
 | 7 | Control | FIFO e instancia única | Pendiente |
@@ -118,6 +118,29 @@ Entrenamiento (fase 4), reconocimiento (fase 5), inyección, FIFO e IBus.
 ## Fase 4 — Entrenamiento
 
 Modo tren, muestras por carácter, guardado atómico y `.bak`.
+
+### Entregables
+
+- Módulo `train` y perfil con muestras (`SCREENWRITER_PROFILE 1`)
+- Primer arranque sin perfil abre el modo entrenamiento
+- Matriz `es-basic`, incluida `ñ` y `¿`
+- Guardar muestra, limpiar, siguiente, reiniciar carácter
+- Escritura atómica: temporal, `.bak`, rename
+- Confirmar celda vacía: `E-ENT-01`
+- IA sigue apagada
+
+### Criterios de aceptación
+
+1. Sin perfil, el panel abre entrenamiento y muestra la matriz de caracteres.
+2. Una muestra de `a` queda en `profile` y el contador sube.
+3. Un segundo guardado deja el perfil anterior en `profile.bak`.
+4. Confirmar sin trazo no escribe y avisa `E-ENT-01`.
+5. Al reabrir, el perfil se carga y el panel entra en modo escritura.
+6. `cargo test`, `cargo fmt --check` y `cargo clippy --all-targets -- -D warnings` pasan.
+
+### Fuera de esta fase
+
+Reconocimiento (fase 5), inyección, FIFO e IBus.
 
 ## Fase 5 — Reconocimiento
 
