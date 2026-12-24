@@ -34,4 +34,4 @@ La IA es **optativa**. El camino crítico (trazo → carácter → inyección) f
 
 ## Estado actual
 
-Fase 4 deja el modo entrenamiento, las muestras por carácter y el guardado atómico con `.bak`. El reconocimiento llega en la fase 5.
+Fase 5 deja el reconocedor local de trazos, los candidatos y las celdas dudosas. El envío del texto llega en la fase 6.

@@ -28,10 +28,16 @@ pub struct Trainer {
     pub current: char,
     pub dirty: bool,
     min_samples: u32,
+    samples_max: u32,
 }
 
 impl Trainer {
-    pub fn new(profile: Profile, charset_name: &str, config: &TrainConfig) -> Self {
+    pub fn new(
+        profile: Profile,
+        charset_name: &str,
+        config: &TrainConfig,
+        samples_max: u32,
+    ) -> Self {
         let charset = match charset_name {
             "es-basic" => charset_es_basic(),
             _ => charset_es_basic(),
@@ -43,6 +49,7 @@ impl Trainer {
             current,
             dirty: false,
             min_samples: config.min_samples_per_char,
+            samples_max: samples_max.max(1),
         }
     }
 
@@ -69,6 +76,18 @@ impl Trainer {
         }
         if self.profile.read_only {
             return Err(TrainError::ReadOnly);
+        }
+        while self.samples_of_current() as u32 >= self.samples_max {
+            if let Some(index) = self
+                .profile
+                .samples
+                .iter()
+                .position(|sample| sample.ch == self.current)
+            {
+                self.profile.samples.remove(index);
+            } else {
+                break;
+            }
         }
         self.profile.push_sample(Sample {
             ch: self.current,
@@ -141,14 +160,14 @@ mod tests {
 
     #[test]
     fn confirmar_vacio_no_guarda() {
-        let mut trainer = Trainer::new(Profile::default(), "es-basic", &TrainConfig::default());
+        let mut trainer = trainer();
         assert_eq!(trainer.commit_sample(Vec::new()), Err(TrainError::Empty));
         assert_eq!(trainer.profile.sample_count(), 0);
     }
 
     #[test]
     fn confirmar_muestra_y_reiniciar_caracter() {
-        let mut trainer = Trainer::new(Profile::default(), "es-basic", &TrainConfig::default());
+        let mut trainer = trainer();
         assert!(trainer.begin('ñ'));
         assert_eq!(trainer.commit_sample(vec![stroke()]).unwrap(), 1);
         assert!(trainer.dirty);
@@ -158,8 +177,12 @@ mod tests {
 
     #[test]
     fn caracter_fuera_de_juego_no_entra() {
-        let mut trainer = Trainer::new(Profile::default(), "es-basic", &TrainConfig::default());
+        let mut trainer = trainer();
         assert!(!trainer.begin('€'));
         assert_eq!(trainer.current, 'a');
+    }
+
+    fn trainer() -> Trainer {
+        Trainer::new(Profile::default(), "es-basic", &TrainConfig::default(), 5)
     }
 }

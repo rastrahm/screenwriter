@@ -8,6 +8,7 @@ pub mod ink;
 pub mod panel;
 pub mod paths;
 pub mod profile;
+pub mod recognize;
 pub mod tablet;
 pub mod train;
 pub mod x11;

@@ -71,7 +71,7 @@ fn inspect_device(path: &Path) -> Option<TabletDevice> {
     let file = OpenOptions::new().read(true).open(path).ok()?;
     let name = device_name(path)?;
     let lower = name.to_ascii_lowercase();
-    if lower.contains("keyboard") || lower.ends_with(" mouse") {
+    if is_emulated_tablet_node(&lower) {
         return None;
     }
     if !has_abs_axis(file.as_raw_fd(), ABS_PRESSURE) {
@@ -81,6 +81,10 @@ fn inspect_device(path: &Path) -> Option<TabletDevice> {
         path: path.to_path_buf(),
         name,
     })
+}
+
+fn is_emulated_tablet_node(lower_name: &str) -> bool {
+    lower_name.contains("keyboard") || lower_name.contains(" mouse")
 }
 
 fn score_device(name: &str) -> u8 {
@@ -122,7 +126,9 @@ where
 {
     let mut file = OpenOptions::new().read(true).open(path)?;
     set_nonblocking(&file)?;
-    let abs_x = abs_info(file.as_raw_fd(), ABS_X).unwrap_or(libc::input_absinfo {
+    let abs_x_info = abs_info(file.as_raw_fd(), ABS_X);
+    let abs_y_info = abs_info(file.as_raw_fd(), ABS_Y);
+    let abs_x = abs_x_info.unwrap_or(libc::input_absinfo {
         value: 0,
         minimum: 0,
         maximum: 32767,
@@ -130,7 +136,7 @@ where
         flat: 0,
         resolution: 0,
     });
-    let abs_y = abs_info(file.as_raw_fd(), ABS_Y).unwrap_or(libc::input_absinfo {
+    let abs_y = abs_y_info.unwrap_or(libc::input_absinfo {
         value: 0,
         minimum: 0,
         maximum: 32767,
@@ -155,13 +161,21 @@ where
     let mut raw_ty = 0;
     let mut tool_pen = false;
     let mut touching = false;
+    let mut seen_x = abs_x_info.is_some();
+    let mut seen_y = abs_y_info.is_some();
 
     while !stop.load(Ordering::Relaxed) {
         match read_event(&mut file) {
             Ok(Some(event)) => match event.type_ {
                 EV_ABS => match event.code {
-                    ABS_X => raw_x = event.value,
-                    ABS_Y => raw_y = event.value,
+                    ABS_X => {
+                        raw_x = event.value;
+                        seen_x = true;
+                    }
+                    ABS_Y => {
+                        raw_y = event.value;
+                        seen_y = true;
+                    }
                     ABS_PRESSURE => raw_p = event.value,
                     ABS_TILT_X => raw_tx = event.value,
                     ABS_TILT_Y => raw_ty = event.value,
@@ -173,6 +187,9 @@ where
                     _ => {}
                 },
                 EV_SYN if event.code == SYN_REPORT => {
+                    if !seen_x || !seen_y {
+                        continue;
+                    }
                     let pressure = normalize(raw_p, abs_p.minimum, abs_p.maximum);
                     let contact = touching || pressure >= PRESSURE_CONTACT;
                     on_sample(TabletSample {
@@ -204,6 +221,12 @@ pub fn map_to_monitor(nx: f32, ny: f32, monitor: (i32, i32, i32, i32)) -> (f64, 
         f64::from(mx) + f64::from(nx) * f64::from(mw.max(1)),
         f64::from(my) + f64::from(ny) * f64::from(mh.max(1)),
     )
+}
+
+/// Pasa un punto normalizado al escritorio virtual completo.
+/// En X11 la matriz identidad de la tableta cubre todos los monitores.
+pub fn map_to_desktop(nx: f32, ny: f32, desktop: (i32, i32)) -> (f64, f64) {
+    map_to_monitor(nx, ny, (0, 0, desktop.0, desktop.1))
 }
 
 /// Convierte un punto de pantalla a coordenadas del área de dibujo.
@@ -297,10 +320,35 @@ mod tests {
     }
 
     #[test]
+    fn mapear_al_monitor_desplaza_el_trazo_en_escritorio_triple() {
+        // Cursor real sobre la 1.ª celda: panel en x=2560, celda ~2594.
+        let desktop_nx = 2594.0 / 5760.0;
+        let mapped = map_to_monitor(desktop_nx, 0.9, (1920, 0, 1920, 1080));
+        let window_x = mapped.0 - 2560.0;
+        let cell = ((window_x - 10.0) / 48.0).floor() as i32;
+        assert_eq!(cell, 4, "cae en la 5.ª celda si se usa un solo monitor");
+        let desktop = map_to_desktop(desktop_nx, 0.9, (5760, 1080));
+        let window_x = desktop.0 - 2560.0;
+        let cell = ((window_x - 10.0) / 48.0).floor() as i32;
+        assert_eq!(cell, 0);
+    }
+
+    #[test]
     fn encuentra_la_tableta_de_este_pc_si_esta_conectada() {
         if let Some(device) = find_pen_tablet() {
             assert!(device.path.starts_with("/dev/input/"));
-            assert!(!device.name.to_ascii_lowercase().contains("keyboard"));
+            let lower = device.name.to_ascii_lowercase();
+            assert!(!lower.contains("keyboard"));
+            assert!(!lower.contains(" mouse"));
         }
+    }
+
+    #[test]
+    fn descarta_nodos_mouse_y_teclado_de_la_tableta() {
+        assert!(is_emulated_tablet_node("ugtablet 4 inch pentablet mouse"));
+        assert!(is_emulated_tablet_node(
+            "ugtablet 4 inch pentablet keyboard"
+        ));
+        assert!(!is_emulated_tablet_node("ugtablet 4 inch pentablet"));
     }
 }

@@ -11,7 +11,7 @@ La IA permanece optativa en todas las fases.
 | 2 | Panel | Ventana y cuadrícula sin reconocer | Hecha |
 | 3 | Tinta | Trazos de lápiz y ratón | Hecha |
 | 4 | Entrenamiento | Muestras y guardado atómico | Hecha |
-| 5 | Reconocimiento | Motor local de trazos y candidatos | Pendiente |
+| 5 | Reconocimiento | Motor local de trazos y candidatos | Hecha |
 | 6 | Inyección | Enter hacia la app destino en X11 | Pendiente |
 | 7 | Control | FIFO e instancia única | Pendiente |
 | 8 | Hueco de IA | `NullAiAssist`; la escritura no depende de Ollama | Pendiente |
@@ -145,6 +145,30 @@ Reconocimiento (fase 5), inyección, FIFO e IBus.
 ## Fase 5 — Reconocimiento
 
 Trait `Recognizer`, motor de trazos, candidatos y celdas dudosas.
+
+### Entregables
+
+- Módulo `recognize`: trait `Recognizer` y `StrokeRecognizer`
+- Normalización de trazos, remuestreo y emparejamiento independiente del orden
+- Motores de puntos clave, distancia media y ángulo medio
+- Contexto de letra optativo (`recognize.word_context`)
+- Reconocimiento al vencer `grid.recognize_on_pen_up_ms` o al pasar de celda
+- Candidatos con clic derecho; celda dudosa si baja la confianza o la fuerza
+- Sin perfil entrenado: `E-REC-04` y vuelta a entrenamiento
+- IA sigue apagada
+
+### Criterios de aceptación
+
+1. Una `l` entrenada se reconoce al escribir un trazo vertical parecido.
+2. Una `o` no se confunde con la `l`.
+3. Una `i` de dos trazos no se toma como `l`.
+4. El clic derecho abre candidatos y permite elegir otro carácter.
+5. Una forma sin coincidencia marca la celda y avisa `E-REC-01`.
+6. `cargo test`, `cargo fmt --check` y `cargo clippy --all-targets -- -D warnings` pasan.
+
+### Fuera de esta fase
+
+Inyección (fase 6), FIFO e IBus.
 
 ## Fase 6 — Inyección
 
