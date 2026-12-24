@@ -1,4 +1,4 @@
-//! ScreenWriter — fase 5: reconocimiento local de trazos.
+//! ScreenWriter — fase 6: inyección de texto en X11.
 
 use std::env;
 use std::process::ExitCode;
@@ -83,7 +83,7 @@ fn print_help() {
     println!(
         "\
 {name} {version}
-Panel de escritura a mano (fase 5: reconocimiento).
+Panel de escritura a mano (fase 6: inyección).
 
 Uso:
   screenwriter [--help | --version | --headless]

@@ -12,7 +12,7 @@ La IA permanece optativa en todas las fases.
 | 3 | Tinta | Trazos de lápiz y ratón | Hecha |
 | 4 | Entrenamiento | Muestras y guardado atómico | Hecha |
 | 5 | Reconocimiento | Motor local de trazos y candidatos | Hecha |
-| 6 | Inyección | Enter hacia la app destino en X11 | Pendiente |
+| 6 | Inyección | Enter hacia la app destino en X11 | Hecha |
 | 7 | Control | FIFO e instancia única | Pendiente |
 | 8 | Hueco de IA | `NullAiAssist`; la escritura no depende de Ollama | Pendiente |
 | 9 | Fase D | IA optativa, modo texto | Pendiente |
@@ -173,6 +173,29 @@ Inyección (fase 6), FIFO e IBus.
 ## Fase 6 — Inyección
 
 `TextSink` y Enter en X11, con Unicode (`ñ`, `¿`).
+
+### Entregables
+
+- Módulo `inject`: trait `TextSink` y sinks `xdotool`, `ydotool` y portapapeles
+- `inject.mode=auto`: X11 → `xdotool`; si falla, `ydotool`; último recurso, portapapeles
+- Botón Enter: arma el texto, reconoce celdas pendientes y envía al destino
+- Unicode con `xdotool type`, no con keycodes (`ñ`, `¿`)
+- El panel no toma el foco; si lo tiene, se devuelve al destino
+- Fallo o envío parcial: se conserva la cuadrícula (`E-ENV-*`)
+- Texto vacío: `E-ENV-09`. Campo de clave: confirmación `E-ENV-07`
+- IA sigue apagada
+
+### Criterios de aceptación
+
+1. Enter escribe el texto reconocido en una ventana X11 con foco.
+2. `ñ` y `¿` llegan enteros al destino.
+3. Enter sin texto no envía y avisa `E-ENV-09`.
+4. Un envío correcto limpia la cuadrícula; un fallo la conserva.
+5. `cargo test`, `cargo fmt --check` y `cargo clippy --all-targets -- -D warnings` pasan.
+
+### Fuera de esta fase
+
+FIFO e instancia única (fase 7), hueco de IA e IBus.
 
 ## Fase 7 — Control
 

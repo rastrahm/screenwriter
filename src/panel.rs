@@ -1,4 +1,4 @@
-//! Panel GTK4: ventana always-on-top, sin robar el foco, tinta, entrenamiento y reconocimiento.
+//! Panel GTK4: ventana always-on-top, sin robar el foco, tinta, entrenamiento, reconocimiento y Enter.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -16,6 +16,7 @@ use crate::app::BootReport;
 use crate::config::Config;
 use crate::error::{Error, ErrorCode};
 use crate::grid::Grid;
+use crate::inject::{self, FocusSnapshot};
 use crate::ink::{InkCollector, Point, PointerKind, Stroke, StrokeEnd};
 use crate::profile;
 use crate::recognize::{RecognizeInput, Recognizer, StrokeRecognizer};
@@ -39,6 +40,7 @@ struct PanelUi {
     status: gtk::Label,
     prompt: gtk::Label,
     train_box: gtk::Box,
+    write_box: gtk::Box,
     area: gtk::DrawingArea,
     window: gtk::ApplicationWindow,
     started: Instant,
@@ -46,6 +48,8 @@ struct PanelUi {
     tablet_contact: Cell<bool>,
     tablet_open: Cell<bool>,
     closing: Cell<bool>,
+    last_foreign: Rc<Cell<u32>>,
+    sending: Cell<bool>,
 }
 
 /// Abre el panel y entra en el bucle GTK.
@@ -80,7 +84,7 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
     let grid_h = grid.pixel_height() as i32 + PAD * 2;
 
     let start_train = report.first_run() && report.config.train.required_on_first_run;
-    let train_extra = if start_train { 188 } else { 36 };
+    let train_extra = mode_extra(start_train);
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title("ScreenWriter")
@@ -112,9 +116,13 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
     prompt.set_focusable(false);
 
     let train_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let write_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    write_box.set_margin_start(PAD);
+    write_box.set_margin_end(PAD);
     let layout = gtk::Box::new(gtk::Orientation::Vertical, 4);
     layout.append(&train_box);
     layout.append(&area);
+    layout.append(&write_box);
     layout.append(&status);
     window.set_child(Some(&layout));
 
@@ -138,6 +146,7 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
         status: status.clone(),
         prompt: prompt.clone(),
         train_box: train_box.clone(),
+        write_box: write_box.clone(),
         area: area.clone(),
         window: window.clone(),
         started: Instant::now(),
@@ -145,7 +154,10 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
         tablet_contact: Cell::new(false),
         tablet_open: Cell::new(false),
         closing: Cell::new(false),
+        last_foreign: Rc::new(Cell::new(0u32)),
+        sending: Cell::new(false),
     });
+    build_write_controls(&ui);
     build_train_controls(&ui);
     apply_mode(&ui);
 
@@ -164,7 +176,7 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
     let width = grid_w.max(640) as u32;
     let height = (grid_h + train_extra) as u32;
     let steal_focus = hints.steal_focus;
-    let last_foreign = Rc::new(Cell::new(0u32));
+    let last_foreign = Rc::clone(&ui.last_foreign);
 
     window.connect_realize({
         let hints_realize = hints.clone();
@@ -754,24 +766,39 @@ fn build_train_controls(ui: &Rc<PanelUi>) {
         move |_| enter_train_mode(&ui)
     });
     ui.prompt.set_widget_name("train-prompt");
-    // El botón para volver a entrenar vive junto al estado, fuera de train_box.
-    if let Some(parent) = ui.status.parent()
-        && let Ok(layout) = parent.downcast::<gtk::Box>()
-    {
-        layout.append(&train_again);
-    }
     train_again.set_visible(!ui.train_mode.get());
-    unsafe {
-        ui.window.set_data("train-again", train_again);
-    }
+    ui.write_box.append(&train_again);
+}
+
+fn build_write_controls(ui: &Rc<PanelUi>) {
+    let enter = gtk::Button::with_label("Enter");
+    enter.set_focusable(false);
+    enter.set_widget_name("send-enter");
+    enter.connect_clicked({
+        let ui = Rc::clone(ui);
+        move |_| begin_send(&ui, false)
+    });
+    ui.write_box.append(&enter);
+}
+
+fn mode_extra(train: bool) -> i32 {
+    if train { 188 } else { 72 }
 }
 
 fn apply_mode(ui: &PanelUi) {
     let train = ui.train_mode.get();
     ui.train_box.set_visible(train);
-    if let Some(button) = unsafe { ui.window.data::<gtk::Button>("train-again") } {
-        unsafe { button.as_ref() }.set_visible(!train);
-    }
+    ui.write_box.set_visible(!train);
+    let (grid_w, grid_h) = {
+        let grid = ui.grid.borrow();
+        (
+            grid.pixel_width() as i32 + PAD * 2,
+            grid.pixel_height() as i32 + PAD * 2,
+        )
+    };
+    let width = ui.window.width().max(grid_w).max(640);
+    ui.window
+        .set_default_size(width, grid_h + mode_extra(train));
     if train {
         refresh_prompt(ui);
         set_notice(ui, "modo entrenamiento");
@@ -865,6 +892,115 @@ fn persist_profile(ui: &PanelUi) -> bool {
     }
 }
 
+fn recognize_pending(ui: &Rc<PanelUi>) {
+    cancel_recognize_timer(ui);
+    let pending = ui.grid.borrow().unrecognized_ink();
+    for index in pending {
+        recognize_cell(ui, index);
+        if ui.train_mode.get() {
+            return;
+        }
+    }
+}
+
+fn destination_xid(ui: &PanelUi) -> u32 {
+    let panel = panel_xid(&ui.window).unwrap_or(0);
+    let active = crate::x11::active_window().unwrap_or(0);
+    if active != 0 && active != panel {
+        active
+    } else {
+        ui.last_foreign.get()
+    }
+}
+
+fn begin_send(ui: &Rc<PanelUi>, close_after: bool) {
+    if ui.train_mode.get() || ui.sending.get() {
+        return;
+    }
+    ui.sending.set(true);
+    recognize_pending(ui);
+    if ui.train_mode.get() {
+        ui.sending.set(false);
+        return;
+    }
+
+    let doubtful = ui.grid.borrow().doubtful_count();
+    if doubtful > 0 {
+        set_notice(
+            ui,
+            &format!(
+                "{}: {doubtful} celda(s) dudosa(s); se usa el primer candidato",
+                ErrorCode::Rec05
+            ),
+        );
+    }
+
+    let text = inject::prepare_text(&ui.grid.borrow().text(), ui.config.inject.trailing_space);
+    if text.trim().is_empty() {
+        set_notice(ui, "E-ENV-09: no hay texto para enviar");
+        ui.sending.set(false);
+        return;
+    }
+
+    let dest = destination_xid(ui);
+    if ui.config.inject.refuse_password_hints && dest != 0 && inject::password_hint(dest) {
+        ask_password_then_send(ui, text, close_after);
+        return;
+    }
+    finish_send(ui, &text, close_after);
+}
+
+fn ask_password_then_send(ui: &Rc<PanelUi>, text: String, close_after: bool) {
+    set_notice(ui, "E-ENV-07: el destino parece un campo de clave");
+    let dialog = gtk::AlertDialog::builder()
+        .message("E-ENV-07: posible campo de contraseña")
+        .detail("¿Enviar el texto igual?")
+        .buttons(["Enviar", "Cancelar"])
+        .cancel_button(1)
+        .default_button(1)
+        .modal(true)
+        .build();
+    let ui_dialog = Rc::clone(ui);
+    dialog.choose(
+        Some(&ui.window),
+        None::<&gtk::gio::Cancellable>,
+        move |result| {
+            if result == Ok(0) {
+                finish_send(&ui_dialog, &text, close_after);
+            } else {
+                ui_dialog.sending.set(false);
+            }
+        },
+    );
+}
+
+fn finish_send(ui: &Rc<PanelUi>, text: &str, close_after: bool) {
+    let panel = panel_xid(&ui.window).unwrap_or(0);
+    if !ui.config.window.steal_focus {
+        restore_foreign_focus(&ui.last_foreign, &ui.window);
+    }
+    let report = inject::deliver(
+        text,
+        FocusSnapshot {
+            panel,
+            last_foreign: ui.last_foreign.get(),
+        },
+        &ui.config.inject,
+    );
+    if report.complete() {
+        ui.grid.borrow_mut().clear_all();
+        ui.area.queue_draw();
+    }
+    set_notice(ui, &report.status_line());
+    ui.sending.set(false);
+    if close_after && report.complete() {
+        ui.closing.set(true);
+        ui.window.close();
+    } else if !ui.config.window.steal_focus {
+        schedule_restore_focus(&ui.last_foreign, &ui.window);
+    }
+}
+
 fn enter_train_mode(ui: &PanelUi) {
     cancel_recognize_timer(ui);
     ui.pending_cell.set(None);
@@ -887,6 +1023,10 @@ fn on_close_request(ui: &Rc<PanelUi>, window: &gtk::ApplicationWindow) -> glib::
     if !ui.trainer.borrow().dirty {
         if ui.train_mode.get() && ui.config.train.autosave {
             persist_profile(ui);
+        }
+        if !ui.train_mode.get() && ui.grid.borrow().has_pending_text() {
+            ask_pending_text_on_close(ui, window);
+            return glib::Propagation::Stop;
         }
         return glib::Propagation::Proceed;
     }
@@ -920,6 +1060,32 @@ fn on_close_request(ui: &Rc<PanelUi>, window: &gtk::ApplicationWindow) -> glib::
         },
     );
     glib::Propagation::Stop
+}
+
+fn ask_pending_text_on_close(ui: &Rc<PanelUi>, window: &gtk::ApplicationWindow) {
+    let dialog = gtk::AlertDialog::builder()
+        .message("E-CIE-02: hay texto sin enviar")
+        .detail("¿Enviar, descartar o seguir escribiendo?")
+        .buttons(["Enviar", "Descartar", "Cancelar"])
+        .cancel_button(2)
+        .default_button(0)
+        .modal(true)
+        .build();
+    let ui_dialog = Rc::clone(ui);
+    let parent = window.clone();
+    let window = window.clone();
+    dialog.choose(
+        Some(&parent),
+        None::<&gtk::gio::Cancellable>,
+        move |result| match result {
+            Ok(0) => begin_send(&ui_dialog, true),
+            Ok(1) => {
+                ui_dialog.closing.set(true);
+                window.close();
+            }
+            _ => {}
+        },
+    );
 }
 
 fn stylus_point(ui: &PanelUi, gesture: &gtk::GestureStylus, x: f64, y: f64) -> Point {
@@ -963,7 +1129,7 @@ fn pointer_kind(gesture: &gtk::GestureDrag) -> PointerKind {
 fn set_notice(ui: &PanelUi, text: &str) {
     *ui.notice.borrow_mut() = text.to_string();
     ui.status.set_text(&format!(
-        "Fase 5 · {} {}×{} · {} · IA apagada",
+        "Fase 6 · {} {}×{} · {} · IA apagada",
         if ui.train_mode.get() {
             "entrenamiento"
         } else {
@@ -1063,7 +1229,7 @@ fn apply_native_hints(
 
 fn status_text(report: &BootReport, notice: &str) -> String {
     format!(
-        "Fase 5 · panel {}×{} · {} · IA apagada",
+        "Fase 6 · panel {}×{} · {} · IA apagada",
         report.config.grid.cols, report.config.grid.rows, notice
     )
 }
