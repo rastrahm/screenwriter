@@ -6,6 +6,7 @@ pub mod error;
 pub mod grid;
 pub mod inject;
 pub mod ink;
+pub mod ipc;
 pub mod panel;
 pub mod paths;
 pub mod profile;

@@ -34,4 +34,4 @@ La IA es **optativa**. El camino crítico (trazo → carácter → inyección) f
 
 ## Estado actual
 
-Fase 6 deja el envío del texto reconocido a la aplicación X11 con foco, con Unicode (`ñ`, `¿`). El FIFO y la instancia única llegan en la fase 7.
+Fase 7 deja la instancia única y el FIFO `S`/`H`/`T`. El hueco de IA llega en la fase 8.

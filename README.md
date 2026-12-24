@@ -4,7 +4,7 @@ Uno de los programas que más he extrañado es [CellWriter](https://github.com/r
 
 ## Estado
 
-Fase 6: el panel reconoce cada celda y Enter envía el texto a la aplicación X11 con foco, incluidos `ñ` y `¿`. La IA sigue apagada.
+Fase 7: una sola instancia, Enter envía el texto y el FIFO `S`/`H`/`T` muestra, oculta o alterna el panel. La IA sigue apagada.
 
 ## Compilar
 
@@ -17,5 +17,13 @@ cargo run
 ```
 
 El primer `cargo run` crea `~/.config/screenwriter/config.toml` y abre el panel. `cargo run -- --headless` arranca sin ventana. La IA queda apagada.
+
+Con el panel en marcha:
+
+```bash
+echo H > ~/.local/share/screenwriter/fifo   # ocultar
+echo S > ~/.local/share/screenwriter/fifo   # mostrar
+echo T > ~/.local/share/screenwriter/fifo   # alternar
+```
 
 Detalle: [doc/15-instalacion-rust.md](doc/15-instalacion-rust.md).
