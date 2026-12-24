@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, TryRecvError};
 use std::time::Instant;
 
 use gtk::gdk;
@@ -12,12 +13,14 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk4 as gtk;
 
+use crate::ai::{self, AiAssist, Suggestion};
 use crate::app::BootReport;
 use crate::config::Config;
 use crate::error::{Error, ErrorCode};
 use crate::grid::Grid;
 use crate::inject::{self, FocusSnapshot};
 use crate::ink::{InkCollector, Point, PointerKind, Stroke, StrokeEnd};
+use crate::ipc::{PanelCmd, PrimaryInstance};
 use crate::profile;
 use crate::recognize::{RecognizeInput, Recognizer, StrokeRecognizer};
 use crate::tablet::{self, TabletSample};
@@ -31,6 +34,7 @@ struct PanelUi {
     ink: RefCell<InkCollector>,
     trainer: RefCell<Trainer>,
     recognizer: StrokeRecognizer,
+    ai: Arc<dyn AiAssist>,
     train_mode: Cell<bool>,
     recognize_token: Cell<u64>,
     pending_cell: Cell<Option<usize>>,
@@ -53,21 +57,32 @@ struct PanelUi {
 }
 
 /// Abre el panel y entra en el bucle GTK.
-pub fn run(report: BootReport) -> Result<(), Error> {
+pub fn run(report: BootReport, instance: PrimaryInstance) -> Result<(), Error> {
     let app = gtk::Application::builder()
         .application_id(APP_ID)
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
         .build();
 
     let report = Rc::new(report);
+    let mut instance = instance;
+    let commands = instance.take_commands();
+    let commands = Rc::new(RefCell::new(commands));
     app.connect_activate(move |app| {
         if let Err(err) = build_window(app, Rc::clone(&report)) {
             eprintln!("{err}");
             app.quit();
+            return;
+        }
+        if let Some(window) = app.windows().into_iter().next()
+            && let Ok(window) = window.downcast::<gtk::ApplicationWindow>()
+            && let Some(rx) = commands.borrow_mut().take()
+        {
+            listen_fifo(window, rx);
         }
     });
 
     let code = app.run_with_args::<&str>(&[]);
+    drop(instance);
     if code == glib::ExitCode::SUCCESS {
         Ok(())
     } else {
@@ -137,6 +152,7 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
         ink: RefCell::new(InkCollector::from_config(&report.config.ink)),
         trainer: RefCell::new(trainer),
         recognizer: StrokeRecognizer::from_config(&report.config.recognize),
+        ai: ai::choose_assist(&report.config).assist,
         train_mode: Cell::new(start_train),
         recognize_token: Cell::new(0),
         pending_cell: Cell::new(None),
@@ -241,6 +257,34 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
         schedule_restore_focus(&last_foreign, &window);
     }
     Ok(())
+}
+
+fn listen_fifo(window: gtk::ApplicationWindow, rx: std::sync::mpsc::Receiver<PanelCmd>) {
+    glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+        while let Ok(cmd) = rx.try_recv() {
+            apply_panel_cmd(&window, cmd);
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+fn apply_panel_cmd(window: &gtk::ApplicationWindow, cmd: PanelCmd) {
+    match cmd {
+        PanelCmd::Show => show_panel(window),
+        PanelCmd::Hide => window.set_visible(false),
+        PanelCmd::Toggle => {
+            if window.is_visible() {
+                window.set_visible(false);
+            } else {
+                show_panel(window);
+            }
+        }
+    }
+}
+
+fn show_panel(window: &gtk::ApplicationWindow) {
+    window.set_visible(true);
+    apply_focus_policy(window, false);
 }
 
 fn bind_pointer_input(area: &gtk::DrawingArea, ui: Rc<PanelUi>) {
@@ -935,13 +979,112 @@ fn begin_send(ui: &Rc<PanelUi>, close_after: bool) {
         );
     }
 
-    let text = inject::prepare_text(&ui.grid.borrow().text(), ui.config.inject.trailing_space);
-    if text.trim().is_empty() {
+    let local = inject::prepare_text(&ui.grid.borrow().text(), ui.config.inject.trailing_space);
+    if local.trim().is_empty() {
         set_notice(ui, "E-ENV-09: no hay texto para enviar");
         ui.sending.set(false);
         return;
     }
 
+    if should_ask_ai(ui, &local) {
+        ask_ai_then_send(ui, local, close_after);
+        return;
+    }
+    proceed_send(ui, local, close_after);
+}
+
+fn should_ask_ai(ui: &PanelUi, local: &str) -> bool {
+    if !ui.ai.enabled() {
+        return false;
+    }
+    if ui.config.ai.trigger == "manual" {
+        return false;
+    }
+    if ui.config.ai.only_if_low_confidence && ui.grid.borrow().doubtful_count() == 0 {
+        return false;
+    }
+    if local.chars().count() as u32 > ui.config.ai.max_chars {
+        set_notice(ui, "E-IA-11: texto largo; se omite la IA");
+        return false;
+    }
+    true
+}
+
+fn ask_ai_then_send(ui: &Rc<PanelUi>, local: String, close_after: bool) {
+    set_notice(ui, "consultando IA…");
+    let ai = Arc::clone(&ui.ai);
+    let prompt = local.clone();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = ai.suggest(&prompt, None);
+        let _ = tx.send(result);
+    });
+    let ui_poll = Rc::clone(ui);
+    glib::timeout_add_local(std::time::Duration::from_millis(40), move || {
+        match rx.try_recv() {
+            Ok(Ok(Some(suggestion))) => {
+                handle_suggestion(&ui_poll, local.clone(), suggestion, close_after);
+                glib::ControlFlow::Break
+            }
+            Ok(Ok(None)) => {
+                proceed_send(&ui_poll, local.clone(), close_after);
+                glib::ControlFlow::Break
+            }
+            Ok(Err(err)) => {
+                set_notice(
+                    &ui_poll,
+                    &format!("{}: {}; se envía el texto local", err.code, err.message),
+                );
+                proceed_send(&ui_poll, local.clone(), close_after);
+                glib::ControlFlow::Break
+            }
+            Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
+            Err(TryRecvError::Disconnected) => {
+                set_notice(&ui_poll, "E-IA-07: la IA no respondió; texto local");
+                proceed_send(&ui_poll, local.clone(), close_after);
+                glib::ControlFlow::Break
+            }
+        }
+    });
+}
+
+fn handle_suggestion(ui: &Rc<PanelUi>, local: String, suggestion: Suggestion, close_after: bool) {
+    if suggestion.text == local {
+        proceed_send(ui, local, close_after);
+        return;
+    }
+    if ui.config.ai.auto_apply {
+        proceed_send(ui, suggestion.text, close_after);
+        return;
+    }
+    let extra = if ai::word_count_changed(&local, &suggestion.text) {
+        "E-IA-09: la IA cambió la cantidad de palabras"
+    } else {
+        "E-IA-10: revisá si cambió el sentido"
+    };
+    set_notice(ui, extra);
+    let dialog = gtk::AlertDialog::builder()
+        .message("Propuesta de la IA")
+        .detail(format!("Local: {local}\nPropuesta: {}", suggestion.text))
+        .buttons(["Usar propuesta", "Texto local", "Cancelar"])
+        .cancel_button(2)
+        .default_button(1)
+        .modal(true)
+        .build();
+    let ui_dialog = Rc::clone(ui);
+    let proposal = suggestion.text;
+    dialog.choose(
+        Some(&ui.window),
+        None::<&gtk::gio::Cancellable>,
+        move |result| match result {
+            Ok(0) => proceed_send(&ui_dialog, proposal.clone(), close_after),
+            Ok(1) => proceed_send(&ui_dialog, local.clone(), close_after),
+            _ => ui_dialog.sending.set(false),
+        },
+    );
+}
+
+fn proceed_send(ui: &Rc<PanelUi>, text: String, close_after: bool) {
     let dest = destination_xid(ui);
     if ui.config.inject.refuse_password_hints && dest != 0 && inject::password_hint(dest) {
         ask_password_then_send(ui, text, close_after);
@@ -1129,7 +1272,7 @@ fn pointer_kind(gesture: &gtk::GestureDrag) -> PointerKind {
 fn set_notice(ui: &PanelUi, text: &str) {
     *ui.notice.borrow_mut() = text.to_string();
     ui.status.set_text(&format!(
-        "Fase 6 · {} {}×{} · {} · IA apagada",
+        "Fase 9 · {} {}×{} · {} · IA {}",
         if ui.train_mode.get() {
             "entrenamiento"
         } else {
@@ -1137,7 +1280,8 @@ fn set_notice(ui: &PanelUi, text: &str) {
         },
         ui.config.grid.cols,
         ui.config.grid.rows,
-        text
+        text,
+        if ui.ai.enabled() { "activa" } else { "apagada" }
     ));
 }
 
@@ -1229,8 +1373,11 @@ fn apply_native_hints(
 
 fn status_text(report: &BootReport, notice: &str) -> String {
     format!(
-        "Fase 6 · panel {}×{} · {} · IA apagada",
-        report.config.grid.cols, report.config.grid.rows, notice
+        "Fase 9 · panel {}×{} · {} · IA {}",
+        report.config.grid.cols,
+        report.config.grid.rows,
+        notice,
+        if report.ai_on { "activa" } else { "apagada" }
     )
 }
 

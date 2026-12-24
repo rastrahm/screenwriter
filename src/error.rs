@@ -51,6 +51,26 @@ pub enum ErrorCode {
     Env10,
     Env11,
     Cie02,
+    Ipc01,
+    Ipc02,
+    Ipc03,
+    Ia01,
+    Ia02,
+    Ia03,
+    Ia04,
+    Ia05,
+    Ia06,
+    Ia07,
+    Ia08,
+    Ia09,
+    Ia10,
+    Ia11,
+    Ia12,
+    Ia13,
+    Ia14,
+    Ia15,
+    Ia16,
+    Ia17,
     Cfg01,
     Cfg03,
 }
@@ -94,6 +114,26 @@ impl ErrorCode {
             Self::Env10 => "E-ENV-10",
             Self::Env11 => "E-ENV-11",
             Self::Cie02 => "E-CIE-02",
+            Self::Ipc01 => "E-IPC-01",
+            Self::Ipc02 => "E-IPC-02",
+            Self::Ipc03 => "E-IPC-03",
+            Self::Ia01 => "E-IA-01",
+            Self::Ia02 => "E-IA-02",
+            Self::Ia03 => "E-IA-03",
+            Self::Ia04 => "E-IA-04",
+            Self::Ia05 => "E-IA-05",
+            Self::Ia06 => "E-IA-06",
+            Self::Ia07 => "E-IA-07",
+            Self::Ia08 => "E-IA-08",
+            Self::Ia09 => "E-IA-09",
+            Self::Ia10 => "E-IA-10",
+            Self::Ia11 => "E-IA-11",
+            Self::Ia12 => "E-IA-12",
+            Self::Ia13 => "E-IA-13",
+            Self::Ia14 => "E-IA-14",
+            Self::Ia15 => "E-IA-15",
+            Self::Ia16 => "E-IA-16",
+            Self::Ia17 => "E-IA-17",
             Self::Cfg01 => "E-CFG-01",
             Self::Cfg03 => "E-CFG-03",
         }
@@ -102,9 +142,18 @@ impl ErrorCode {
     pub fn severity(self) -> Severity {
         match self {
             Self::Arr01 | Self::Arr02 | Self::Arr06 => Severity::Fatal,
-            Self::Arr03 | Self::Per01 | Self::Per02 | Self::Per03 | Self::Per05 | Self::Cfg03 => {
-                Severity::Degrade
-            }
+            Self::Arr03
+            | Self::Per01
+            | Self::Per02
+            | Self::Per03
+            | Self::Per05
+            | Self::Cfg03
+            | Self::Ipc01
+            | Self::Ia01
+            | Self::Ia02
+            | Self::Ia03
+            | Self::Ia04
+            | Self::Ia05 => Severity::Degrade,
             Self::Per04
             | Self::Ent01
             | Self::Ent02
@@ -115,7 +164,14 @@ impl ErrorCode {
             | Self::Env01
             | Self::Env06
             | Self::Env10
-            | Self::Env11 => Severity::Cell,
+            | Self::Env11
+            | Self::Ia06
+            | Self::Ia07
+            | Self::Ia08
+            | Self::Ia13
+            | Self::Ia15
+            | Self::Ia16
+            | Self::Ia17 => Severity::Cell,
             Self::Arr04
             | Self::Arr05
             | Self::Cfg01
@@ -127,7 +183,14 @@ impl ErrorCode {
             | Self::Env07
             | Self::Env08
             | Self::Env09
-            | Self::Cie02 => Severity::Notice,
+            | Self::Cie02
+            | Self::Ipc02
+            | Self::Ipc03
+            | Self::Ia09
+            | Self::Ia10
+            | Self::Ia11
+            | Self::Ia12
+            | Self::Ia14 => Severity::Notice,
             Self::Ent04 | Self::Rec04 | Self::Env02 | Self::Env03 | Self::Env04 | Self::Env05 => {
                 Severity::Degrade
             }

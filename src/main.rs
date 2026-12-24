@@ -1,9 +1,10 @@
-//! ScreenWriter — fase 6: inyección de texto en X11.
+//! ScreenWriter — fase 9: IA optativa en modo texto.
 
 use std::env;
 use std::process::ExitCode;
 
 use screenwriter::app::{bootstrap, format_report};
+use screenwriter::ipc::{self, Claim};
 use screenwriter::panel;
 
 fn main() -> ExitCode {
@@ -25,11 +26,22 @@ fn main() -> ExitCode {
         Args::Run => match bootstrap() {
             Ok(report) => {
                 print!("{}", format_report(&report));
-                match panel::run(report) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(err) => {
-                        eprintln!("{err}");
-                        exit_code(err.exit_code())
+                match ipc::claim(&report.config, &report.paths) {
+                    Claim::AlreadyRunning => {
+                        println!("E-ARR-05: ya hay una instancia; se muestra ese panel.");
+                        ExitCode::SUCCESS
+                    }
+                    Claim::Primary(instance) => {
+                        for warning in instance.warnings() {
+                            eprintln!("aviso {warning}");
+                        }
+                        match panel::run(report, instance) {
+                            Ok(()) => ExitCode::SUCCESS,
+                            Err(err) => {
+                                eprintln!("{err}");
+                                exit_code(err.exit_code())
+                            }
+                        }
                     }
                 }
             }
@@ -83,12 +95,16 @@ fn print_help() {
     println!(
         "\
 {name} {version}
-Panel de escritura a mano (fase 6: inyección).
+Panel de escritura a mano (fase 9: IA optativa).
 
 Uso:
   screenwriter [--help | --version | --headless]
 
   --headless   arranca sin abrir la ventana
+
+FIFO:
+  S  mostrar    H  ocultar    T  alternar
+  echo T > ~/.local/share/screenwriter/fifo
 
 Variables:
   SCREENWRITER_HOME   redirige config y datos (pruebas)

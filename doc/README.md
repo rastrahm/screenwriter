@@ -34,4 +34,4 @@ La IA es **optativa**. El camino crítico (trazo → carácter → inyección) f
 
 ## Estado actual
 
-Fase 6 deja el envío del texto reconocido a la aplicación X11 con foco, con Unicode (`ñ`, `¿`). El FIFO y la instancia única llegan en la fase 7.
+Fase 9 deja la IA optativa en modo texto contra Ollama, con propuesta visible y degradación a texto local. IBus llega en la fase 10.

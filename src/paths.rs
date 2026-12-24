@@ -26,12 +26,17 @@ impl Paths {
     pub fn resolve() -> Result<Self, Error> {
         if let Ok(root) = env::var("SCREENWRITER_HOME") {
             let root = PathBuf::from(root);
-            return Ok(Self::from_root(&root.join("config"), &root.join("data")));
+            return Ok(Self::from_home(&root));
         }
 
         let config_dir = xdg_config_home()?.join(APP);
         let data_dir = xdg_data_home()?.join(APP);
         Ok(Self::from_root(&config_dir, &data_dir))
+    }
+
+    /// Árbol bajo `SCREENWRITER_HOME` o un directorio de prueba.
+    pub fn from_home(root: &Path) -> Self {
+        Self::from_root(&root.join("config"), &root.join("data"))
     }
 
     fn from_root(config_dir: &Path, data_dir: &Path) -> Self {
