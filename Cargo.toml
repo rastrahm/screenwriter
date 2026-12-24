@@ -1,0 +1,16 @@
+[package]
+name = "screenwriter"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Panel de escritura a mano con reconocimiento local e IA optativa"
+license = "GPL-2.0-or-later"
+readme = "README.md"
+publish = false
+
+[dependencies]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
