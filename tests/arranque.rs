@@ -17,13 +17,14 @@ fn help_no_exige_display() {
         .unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("fase 1"));
+    assert!(stdout.contains("fase 2"));
 }
 
 #[test]
 fn sin_sesion_grafica_sale_2() {
     let tmp = tempfile::tempdir().unwrap();
     let output = bin()
+        .arg("--headless")
         .env("SCREENWRITER_HOME", tmp.path())
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
@@ -38,6 +39,7 @@ fn sin_sesion_grafica_sale_2() {
 fn primer_arranque_escribe_config_y_avisa_perfil() {
     let tmp = tempfile::tempdir().unwrap();
     let output = bin()
+        .arg("--headless")
         .env("SCREENWRITER_HOME", tmp.path())
         .env("DISPLAY", ":1")
         .output()
@@ -48,7 +50,7 @@ fn primer_arranque_escribe_config_y_avisa_perfil() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Fase 1: cimientos listos."));
+    assert!(stdout.contains("Fase 2: panel listo."));
     assert!(stdout.contains("IA: apagada"));
     assert!(stdout.contains("E-PER-01"));
     let config = tmp.path().join("config/config.toml");
@@ -66,6 +68,7 @@ fn config_corrupta_se_aparta() {
     fs::write(config_dir.join("config.toml"), "esto no es toml [[[").unwrap();
 
     let output = bin()
+        .arg("--headless")
         .env("SCREENWRITER_HOME", tmp.path())
         .env("DISPLAY", ":1")
         .output()
@@ -84,6 +87,7 @@ fn directorio_imposible_sale_3() {
     fs::write(&blocker, "no soy un directorio").unwrap();
 
     let output = bin()
+        .arg("--headless")
         .env("SCREENWRITER_HOME", tmp.path())
         .env("DISPLAY", ":1")
         .output()

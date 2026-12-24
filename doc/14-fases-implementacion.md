@@ -8,7 +8,7 @@ La IA permanece optativa en todas las fases.
 |---|---|---|---|
 | 0 | Instalación de Rust | Toolchain estable, crate, `cargo build` | Hecha |
 | 1 | Cimientos | Config, errores, perfil vacío, arranque | Hecha |
-| 2 | Panel | Ventana y cuadrícula sin reconocer | Pendiente |
+| 2 | Panel | Ventana y cuadrícula sin reconocer | Hecha |
 | 3 | Tinta | Trazos de lápiz y ratón | Pendiente |
 | 4 | Entrenamiento | Muestras y guardado atómico | Pendiente |
 | 5 | Reconocimiento | Motor local de trazos y candidatos | Pendiente |
@@ -66,6 +66,27 @@ Ventana GTK (fase 2), instancia única / FIFO (fase 7), muestras de entrenamient
 ## Fase 2 — Panel
 
 Ventana always-on-top que no roba el foco; cuadrícula vacía.
+
+### Entregables
+
+- Módulos `grid`, `panel`, `x11`
+- `cargo run` abre el panel GTK4; `--headless` arranca sin ventana
+- Cuadrícula por defecto 12×2, celdas de 48 px, vacías
+- Always-on-top en X11 (`_NET_WM_STATE_ABOVE`)
+- `steal_focus = false`: el teclado permanece en la aplicación destino
+- Fallo del toolkit: E-ARR-06, salida 4
+- IA sigue apagada
+
+### Criterios de aceptación
+
+1. El panel muestra 24 celdas vacías y el estado de la fase 2.
+2. La ventana queda encima de otras del mismo monitor.
+3. Abrir el panel o hacer clic en la cuadrícula no quita el foco de teclado al destino.
+4. `cargo test`, `cargo fmt --check` y `cargo clippy --all-targets -- -D warnings` pasan.
+
+### Fuera de esta fase
+
+Tinta (fase 3), reconocimiento, inyección, FIFO e IBus.
 
 ## Fase 3 — Tinta
 

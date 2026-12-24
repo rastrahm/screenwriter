@@ -10,7 +10,7 @@ Verificado el 24 de diciembre de 2026:
 | stable | rustc 1.94.0 |
 | nightly (default del usuario) | rustc 1.96.0-nightly |
 | rustfmt / clippy en stable | instalados |
-| GTK4 de desarrollo | 4.14.5 (se usará desde la fase 2) |
+| GTK4 de desarrollo | 4.14.5 (en uso desde la fase 2) |
 
 El proyecto **no** usa la nightly por defecto de esta máquina. `rust-toolchain.toml` fija el canal `stable` (hoy, rustc 1.94.0).
 
@@ -44,7 +44,7 @@ Fase 0: entorno Rust listo.
 
 ## Dependencias de sistema para fases posteriores
 
-La fase 0 no enlaza GTK. Cuando llegue el panel:
+La fase 0 no enlazaba GTK. El panel de la fase 2 necesita:
 
 ```bash
 sudo apt install libgtk-4-dev pkg-config

@@ -34,4 +34,4 @@ La IA es **optativa**. El camino crítico (trazo → carácter → inyección) f
 
 ## Estado actual
 
-Fase 1 (cimientos) deja el arranque, la configuración TOML y el perfil vacío. El panel de la fase A todavía no está implementado.
+Fase 2 deja el panel GTK4 always-on-top, sin robar el foco, con la cuadrícula vacía. La tinta llega en la fase 3.
