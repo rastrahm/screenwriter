@@ -34,4 +34,4 @@ La IA es **optativa**. El camino crítico (trazo → carácter → inyección) f
 
 ## Estado actual
 
-Fase 0 (instalación de Rust) deja el crate `screenwriter` compilable. El panel de la fase A todavía no está implementado.
+Fase 1 (cimientos) deja el arranque, la configuración TOML y el perfil vacío. El panel de la fase A todavía no está implementado.
