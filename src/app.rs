@@ -73,7 +73,7 @@ pub fn format_report(report: &BootReport) -> String {
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION")
     ));
-    out.push_str("Fase 6: inyección lista.\n");
+    out.push_str("Fase 7: control listo.\n");
     out.push_str(&format!("config: {}\n", report.paths.config_file.display()));
     out.push_str(&format!(
         "perfil: {} ({})\n",

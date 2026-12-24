@@ -18,6 +18,7 @@ use crate::error::{Error, ErrorCode};
 use crate::grid::Grid;
 use crate::inject::{self, FocusSnapshot};
 use crate::ink::{InkCollector, Point, PointerKind, Stroke, StrokeEnd};
+use crate::ipc::{PanelCmd, PrimaryInstance};
 use crate::profile;
 use crate::recognize::{RecognizeInput, Recognizer, StrokeRecognizer};
 use crate::tablet::{self, TabletSample};
@@ -53,21 +54,32 @@ struct PanelUi {
 }
 
 /// Abre el panel y entra en el bucle GTK.
-pub fn run(report: BootReport) -> Result<(), Error> {
+pub fn run(report: BootReport, instance: PrimaryInstance) -> Result<(), Error> {
     let app = gtk::Application::builder()
         .application_id(APP_ID)
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
         .build();
 
     let report = Rc::new(report);
+    let mut instance = instance;
+    let commands = instance.take_commands();
+    let commands = Rc::new(RefCell::new(commands));
     app.connect_activate(move |app| {
         if let Err(err) = build_window(app, Rc::clone(&report)) {
             eprintln!("{err}");
             app.quit();
+            return;
+        }
+        if let Some(window) = app.windows().into_iter().next()
+            && let Ok(window) = window.downcast::<gtk::ApplicationWindow>()
+            && let Some(rx) = commands.borrow_mut().take()
+        {
+            listen_fifo(window, rx);
         }
     });
 
     let code = app.run_with_args::<&str>(&[]);
+    drop(instance);
     if code == glib::ExitCode::SUCCESS {
         Ok(())
     } else {
@@ -241,6 +253,34 @@ fn build_window(app: &gtk::Application, report: Rc<BootReport>) -> Result<(), Er
         schedule_restore_focus(&last_foreign, &window);
     }
     Ok(())
+}
+
+fn listen_fifo(window: gtk::ApplicationWindow, rx: std::sync::mpsc::Receiver<PanelCmd>) {
+    glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+        while let Ok(cmd) = rx.try_recv() {
+            apply_panel_cmd(&window, cmd);
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+fn apply_panel_cmd(window: &gtk::ApplicationWindow, cmd: PanelCmd) {
+    match cmd {
+        PanelCmd::Show => show_panel(window),
+        PanelCmd::Hide => window.set_visible(false),
+        PanelCmd::Toggle => {
+            if window.is_visible() {
+                window.set_visible(false);
+            } else {
+                show_panel(window);
+            }
+        }
+    }
+}
+
+fn show_panel(window: &gtk::ApplicationWindow) {
+    window.set_visible(true);
+    apply_focus_policy(window, false);
 }
 
 fn bind_pointer_input(area: &gtk::DrawingArea, ui: Rc<PanelUi>) {
@@ -1129,7 +1169,7 @@ fn pointer_kind(gesture: &gtk::GestureDrag) -> PointerKind {
 fn set_notice(ui: &PanelUi, text: &str) {
     *ui.notice.borrow_mut() = text.to_string();
     ui.status.set_text(&format!(
-        "Fase 6 · {} {}×{} · {} · IA apagada",
+        "Fase 7 · {} {}×{} · {} · IA apagada",
         if ui.train_mode.get() {
             "entrenamiento"
         } else {
@@ -1229,7 +1269,7 @@ fn apply_native_hints(
 
 fn status_text(report: &BootReport, notice: &str) -> String {
     format!(
-        "Fase 6 · panel {}×{} · {} · IA apagada",
+        "Fase 7 · panel {}×{} · {} · IA apagada",
         report.config.grid.cols, report.config.grid.rows, notice
     )
 }

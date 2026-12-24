@@ -13,7 +13,7 @@ La IA permanece optativa en todas las fases.
 | 4 | Entrenamiento | Muestras y guardado atómico | Hecha |
 | 5 | Reconocimiento | Motor local de trazos y candidatos | Hecha |
 | 6 | Inyección | Enter hacia la app destino en X11 | Hecha |
-| 7 | Control | FIFO e instancia única | Pendiente |
+| 7 | Control | FIFO e instancia única | Hecha |
 | 8 | Hueco de IA | `NullAiAssist`; la escritura no depende de Ollama | Pendiente |
 | 9 | Fase D | IA optativa, modo texto | Pendiente |
 | 10 | Fase E | Motor IBus y respaldo autónomo | Pendiente |
@@ -200,6 +200,27 @@ FIFO e instancia única (fase 7), hueco de IA e IBus.
 ## Fase 7 — Control
 
 Instancia única y FIFO `S`/`H`/`T`.
+
+### Entregables
+
+- Módulo `ipc`: candado de instancia y FIFO
+- Segunda instancia: escribe `S`, avisa `E-ARR-05` y sale con 0
+- FIFO en `~/.local/share/screenwriter/fifo` (`S` mostrar, `H` ocultar, `T` alternar)
+- Comando desconocido: `E-IPC-02`, se ignora
+- FIFO imposible: `E-IPC-01`, el panel sigue solo
+- Al salir se suelta el candado y se borra el FIFO; si queda uno de un corte anterior, se reutiliza
+- IA sigue apagada
+
+### Criterios de aceptación
+
+1. `echo H` / `S` / `T` oculta, muestra y alterna el panel.
+2. Una segunda instancia no abre otro panel y deja visible el primero.
+3. Un comando raro no cierra el proceso.
+4. `cargo test`, `cargo fmt --check` y `cargo clippy --all-targets -- -D warnings` pasan.
+
+### Fuera de esta fase
+
+Hueco de IA (fase 8), Ollama e IBus. La bandeja del sistema queda para más adelante (`E-IPC-03`).
 
 ## Fase 8 — Hueco de IA
 
