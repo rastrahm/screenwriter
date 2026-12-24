@@ -56,8 +56,11 @@ El modo `vision` puede llegar en un incremento posterior de D; el mínimo es el 
 3. No hay texto duplicado al cambiar de modo.
 4. La IA, si está activa, sigue siendo optativa y degradable.
 
-## Orden de implementación (cuando se autorice código)
+## Orden de implementación
 
+El desglose de código está en [14-fases-implementacion.md](14-fases-implementacion.md):
+
+0. Instalación de Rust
 1. Config, errores, perfil vacío.
 2. Ventana y cuadrícula sin reconocer.
 3. Tinta.

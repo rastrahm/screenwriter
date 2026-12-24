@@ -21,6 +21,8 @@ La IA es **optativa**. El camino crítico (trazo → carácter → inyección) f
 | [11-inyeccion-texto.md](11-inyeccion-texto.md) | Envío de texto a otras aplicaciones |
 | [12-fases.md](12-fases.md) | Entregables y criterios de aceptación por fase |
 | [13-glosario.md](13-glosario.md) | Términos del dominio |
+| [14-fases-implementacion.md](14-fases-implementacion.md) | Fases de código 0–10 |
+| [15-instalacion-rust.md](15-instalacion-rust.md) | Toolchain, comprobación y dependencias de sistema |
 
 ## Orden de lectura sugerido
 
@@ -32,4 +34,4 @@ La IA es **optativa**. El camino crítico (trazo → carácter → inyección) f
 
 ## Estado actual
 
-El repositorio contiene esta documentación y el `.gitignore`. El código Rust se crea cuando se ordene implementar la fase A.
+Fase 0 (instalación de Rust) deja el crate `screenwriter` compilable. El panel de la fase A todavía no está implementado.
