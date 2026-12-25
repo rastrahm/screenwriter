@@ -19,9 +19,10 @@ use crate::config::Config;
 use crate::error::{Error, ErrorCode};
 use crate::grid::Grid;
 use crate::ibus::EngineHandle;
-use crate::inject::{self, FocusSnapshot, SendReport};
+use crate::inject::{self, FocusSnapshot, SendReport, SpecialKey};
 use crate::ink::{InkCollector, Point, PointerKind, Stroke, StrokeEnd};
 use crate::ipc::{PanelCmd, PrimaryInstance};
+use crate::keyboard::{KeyCap, KeyOutput, KeyboardState};
 use crate::profile;
 use crate::recognize::{RecognizeInput, Recognizer, StrokeRecognizer};
 use crate::tablet::{self, TabletSample};
@@ -34,18 +35,21 @@ struct PanelUi {
     grid: RefCell<Grid>,
     ink: RefCell<InkCollector>,
     trainer: RefCell<Trainer>,
-    recognizer: StrokeRecognizer,
+    recognizer: RefCell<StrokeRecognizer>,
     ai: Arc<dyn AiAssist>,
     train_mode: Cell<bool>,
+    keyboard_mode: Cell<bool>,
     recognize_token: Cell<u64>,
     pending_cell: Cell<Option<usize>>,
-    config: Config,
+    config: RefCell<Config>,
+    config_path: PathBuf,
     profile_path: PathBuf,
     backup_path: PathBuf,
     status: gtk::Label,
     prompt: gtk::Label,
     train_box: gtk::Box,
     write_box: gtk::Box,
+    keyboard_box: gtk::Box,
     area: gtk::DrawingArea,
     window: gtk::ApplicationWindow,
     started: Instant,
@@ -56,6 +60,13 @@ struct PanelUi {
     last_foreign: Rc<Cell<u32>>,
     sending: Cell<bool>,
     ibus: Option<EngineHandle>,
+    placed: Cell<bool>,
+    settings_window: RefCell<Option<gtk::Window>>,
+    last_action: Cell<Option<Instant>>,
+    keyboard: RefCell<KeyboardState>,
+    keyboard_keys: RefCell<Vec<(gtk::Button, KeyCap)>>,
+    last_key: Cell<Option<(KeyCap, Instant)>>,
+    keyboard_password_ok: Cell<bool>,
 }
 
 /// Abre el panel y entra en el bucle GTK.
@@ -111,13 +122,16 @@ fn build_window(
 
     let start_train = report.first_run() && report.config.train.required_on_first_run;
     let train_extra = mode_extra(start_train);
+    let (start_w, start_h) =
+        saved_or_default_size(&report.config.window, grid_w, grid_h, train_extra);
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title("ScreenWriter")
-        .default_width(grid_w.max(640))
-        .default_height(grid_h + train_extra)
-        .resizable(false)
+        .default_width(start_w)
+        .default_height(start_h)
+        .resizable(true)
         .build();
+    window.set_size_request(grid_w.clamp(360, 480), 120);
 
     apply_focus_policy(&window, report.config.window.steal_focus);
 
@@ -145,9 +159,14 @@ fn build_window(
     let write_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     write_box.set_margin_start(PAD);
     write_box.set_margin_end(PAD);
+    let keyboard_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    keyboard_box.set_margin_start(PAD);
+    keyboard_box.set_margin_end(PAD);
+    keyboard_box.set_visible(false);
     let layout = gtk::Box::new(gtk::Orientation::Vertical, 4);
     layout.append(&train_box);
     layout.append(&area);
+    layout.append(&keyboard_box);
     layout.append(&write_box);
     layout.append(&status);
     window.set_child(Some(&layout));
@@ -162,18 +181,21 @@ fn build_window(
         grid: RefCell::new(grid),
         ink: RefCell::new(InkCollector::from_config(&report.config.ink)),
         trainer: RefCell::new(trainer),
-        recognizer: StrokeRecognizer::from_config(&report.config.recognize),
+        recognizer: RefCell::new(StrokeRecognizer::from_config(&report.config.recognize)),
         ai: ai::choose_assist(&report.config).assist,
         train_mode: Cell::new(start_train),
+        keyboard_mode: Cell::new(false),
         recognize_token: Cell::new(0),
         pending_cell: Cell::new(None),
-        config: report.config.clone(),
+        config: RefCell::new(report.config.clone()),
+        config_path: report.paths.config_file.clone(),
         profile_path: report.paths.profile_file.clone(),
         backup_path: report.paths.profile_backup.clone(),
         status: status.clone(),
         prompt: prompt.clone(),
         train_box: train_box.clone(),
         write_box: write_box.clone(),
+        keyboard_box: keyboard_box.clone(),
         area: area.clone(),
         window: window.clone(),
         started: Instant::now(),
@@ -184,9 +206,17 @@ fn build_window(
         last_foreign: Rc::new(Cell::new(0u32)),
         sending: Cell::new(false),
         ibus,
+        placed: Cell::new(false),
+        settings_window: RefCell::new(None),
+        last_action: Cell::new(None),
+        keyboard: RefCell::new(KeyboardState::default()),
+        keyboard_keys: RefCell::new(Vec::new()),
+        last_key: Cell::new(None),
+        keyboard_password_ok: Cell::new(false),
     });
     build_write_controls(&ui);
     build_train_controls(&ui);
+    build_keyboard(&ui);
     apply_mode(&ui);
 
     area.set_draw_func({
@@ -198,6 +228,12 @@ fn build_window(
 
     bind_pointer_input(&area, Rc::clone(&ui));
     bind_candidate_menu(&area, Rc::clone(&ui));
+    area.connect_resize({
+        let ui = Rc::clone(&ui);
+        move |_area, width, height| {
+            fit_grid_to_area(&ui, width, height);
+        }
+    });
     start_tablet_reader(Rc::clone(&ui));
     if ui.ibus.is_some() {
         let ui_ibus = Rc::clone(&ui);
@@ -209,25 +245,25 @@ fn build_window(
     }
 
     let hints = report.config.window.clone();
-    let width = grid_w.max(640) as u32;
-    let height = (grid_h + train_extra) as u32;
+    let width = start_w as u32;
+    let height = start_h as u32;
     let steal_focus = hints.steal_focus;
     let last_foreign = Rc::clone(&ui.last_foreign);
 
     window.connect_realize({
-        let hints_realize = hints.clone();
+        let ui_realize = Rc::clone(&ui);
         move |window| {
-            apply_native_hints(window, &hints_realize, width, height);
+            place_or_refresh_hints(&ui_realize, window, width, height);
         }
     });
     window.connect_map({
-        let hints_map = hints.clone();
+        let ui_map = Rc::clone(&ui);
         move |window| {
-            apply_native_hints(window, &hints_map, width, height);
+            place_or_refresh_hints(&ui_map, window, width, height);
+            let ui_later = Rc::clone(&ui_map);
             let window = window.clone();
-            let hints_later = hints_map.clone();
             glib::timeout_add_local_once(std::time::Duration::from_millis(180), move || {
-                apply_native_hints(&window, &hints_later, width, height);
+                place_or_refresh_hints(&ui_later, &window, width, height);
             });
         }
     });
@@ -520,7 +556,8 @@ fn point_in_area(ui: &PanelUi, x: f64, y: f64) -> bool {
 
 /// El arrastre GTK no debe tocar un trazo que ya gobierna la tableta.
 fn gtk_drag_blocked(ui: &PanelUi) -> bool {
-    ui.tablet_contact.get() || (ui.config.tablet.prefer_pen && ui.ink.borrow().pen_in_proximity())
+    ui.tablet_contact.get()
+        || (ui.config.borrow().tablet.prefer_pen && ui.ink.borrow().pen_in_proximity())
 }
 
 fn drag_from_tablet(gesture: &gtk::GestureDrag) -> bool {
@@ -538,9 +575,12 @@ fn device_is_tablet(device: &gdk::Device) -> bool {
 }
 
 fn begin_stroke(ui: &Rc<PanelUi>, x: f64, y: f64, point: Point, kind: PointerKind) {
+    if ui.keyboard_mode.get() {
+        return;
+    }
     let cell = ui.grid.borrow().cell_at(x, y, f64::from(PAD));
     if !ui.train_mode.get()
-        && ui.config.grid.advance_on_leave
+        && ui.config.borrow().grid.advance_on_leave
         && let Some(next) = cell
         && let Some(prev) = ui.pending_cell.get()
         && prev != next
@@ -548,13 +588,14 @@ fn begin_stroke(ui: &Rc<PanelUi>, x: f64, y: f64, point: Point, kind: PointerKin
         recognize_cell(ui, prev);
     }
     cancel_recognize_timer(ui);
-    let started = ui.ink.borrow_mut().on_down(
-        point,
-        cell,
-        kind,
-        ui.config.tablet.allow_mouse,
-        ui.config.tablet.prefer_pen,
-    );
+    let (allow_mouse, prefer_pen) = {
+        let config = ui.config.borrow();
+        (config.tablet.allow_mouse, config.tablet.prefer_pen)
+    };
+    let started = ui
+        .ink
+        .borrow_mut()
+        .on_down(point, cell, kind, allow_mouse, prefer_pen);
     if started {
         if let Some(cell) = cell {
             ui.grid.borrow_mut().cursor = cell;
@@ -567,15 +608,22 @@ fn finish_stroke(ui: &Rc<PanelUi>) {
     let end = ui.ink.borrow_mut().on_up();
     match end {
         StrokeEnd::Saved { cell, mut stroke } => {
+            if !ui.train_mode.get() && stroke.is_delete_gesture() {
+                delete_by_gesture(ui, cell);
+                ui.area.queue_draw();
+                reapply_window_hints(ui);
+                return;
+            }
             let rect = ui.grid.borrow().cell_rect(cell, f64::from(PAD));
             stroke.clip_to_rect(rect.0, rect.1, rect.2, rect.3);
             if !stroke.has_pressure {
                 set_notice(ui, "E-TIN-09: sin presión; grosor fijo");
             }
-            let saved =
-                ui.grid
-                    .borrow_mut()
-                    .push_stroke(cell, stroke, ui.config.ink.max_strokes_per_cell);
+            let saved = ui.grid.borrow_mut().push_stroke(
+                cell,
+                stroke,
+                ui.config.borrow().ink.max_strokes_per_cell,
+            );
             if saved {
                 set_notice(ui, "trazo guardado");
                 if !ui.train_mode.get() {
@@ -602,7 +650,7 @@ fn schedule_recognize(ui: &Rc<PanelUi>, cell: usize) {
     let token = ui.recognize_token.get().wrapping_add(1);
     ui.recognize_token.set(token);
     let ui_timer = Rc::clone(ui);
-    let wait = u64::from(ui.config.grid.recognize_on_pen_up_ms);
+    let wait = u64::from(ui.config.borrow().grid.recognize_on_pen_up_ms);
     glib::timeout_add_local_once(std::time::Duration::from_millis(wait), move || {
         if ui_timer.recognize_token.get() == token {
             recognize_cell(&ui_timer, cell);
@@ -627,7 +675,7 @@ fn recognize_cell(ui: &Rc<PanelUi>, index: usize) {
     };
     let started = Instant::now();
     let profile = ui.trainer.borrow().profile.clone();
-    let result = ui.recognizer.recognize(RecognizeInput {
+    let result = ui.recognizer.borrow().recognize(RecognizeInput {
         strokes: &strokes,
         profile: &profile,
         prev,
@@ -672,7 +720,7 @@ fn bind_candidate_menu(area: &gtk::DrawingArea, ui: Rc<PanelUi>) {
     let click = gtk::GestureClick::new();
     click.set_button(3);
     click.connect_released(move |gesture, _n, x, y| {
-        if ui.train_mode.get() {
+        if ui.train_mode.get() || ui.keyboard_mode.get() {
             return;
         }
         let Some(index) = ui.grid.borrow().cell_at(x, y, f64::from(PAD)) else {
@@ -751,7 +799,136 @@ fn show_candidates(widget: Option<&gtk::Widget>, ui: &Rc<PanelUi>, index: usize,
 fn reapply_window_hints(ui: &PanelUi) {
     let width = ui.window.width().max(1) as u32;
     let height = ui.window.height().max(1) as u32;
-    apply_native_hints(&ui.window, &ui.config.window, width, height);
+    apply_native_hints(&ui.window, &ui.config.borrow().window, width, height, false);
+}
+
+fn place_or_refresh_hints(ui: &PanelUi, window: &gtk::ApplicationWindow, width: u32, height: u32) {
+    let place = !ui.placed.get();
+    apply_native_hints(window, &ui.config.borrow().window, width, height, place);
+    if place && window.surface().is_some() {
+        ui.placed.set(true);
+    }
+}
+
+fn saved_or_default_size(
+    window: &crate::config::WindowConfig,
+    grid_w: i32,
+    grid_h: i32,
+    extra: i32,
+) -> (i32, i32) {
+    if window.remember_geometry && window.width > 0 && window.height > 0 {
+        (window.width, window.height)
+    } else {
+        (grid_w.max(640), grid_h + extra)
+    }
+}
+
+fn fit_grid_to_area(ui: &PanelUi, width: i32, height: i32) {
+    if ui.keyboard_mode.get() || width <= 0 || height <= 0 {
+        return;
+    }
+    let (cols, rows, old_size) = {
+        let grid = ui.grid.borrow();
+        (grid.cols, grid.rows, grid.cell_size)
+    };
+    let inner_w = (width - PAD * 2).max(1) as u32;
+    let inner_h = (height - PAD * 2).max(1) as u32;
+    let cell = (inner_w / cols.max(1))
+        .min(inner_h / rows.max(1))
+        .clamp(32, 192);
+    if cell == old_size {
+        return;
+    }
+    ui.grid.borrow_mut().scale_cells(cell, PAD as f32);
+    ui.ink
+        .borrow_mut()
+        .scale_current(old_size, cell, PAD as f32, cols);
+    ui.area.queue_draw();
+}
+
+fn persist_geometry(ui: &PanelUi) {
+    if !ui.config.borrow().window.remember_geometry {
+        return;
+    }
+    let Some(xid) = panel_xid(&ui.window) else {
+        return;
+    };
+    let Some((x, y)) = crate::x11::window_origin(xid) else {
+        return;
+    };
+    {
+        let mut config = ui.config.borrow_mut();
+        config.window.x = x;
+        config.window.y = y;
+        config.window.width = ui.window.width().max(1);
+        config.window.height = ui.window.height().max(1);
+    }
+    let snapshot = ui.config.borrow().clone();
+    let _ = crate::config::save(&ui.config_path, &snapshot);
+}
+
+fn apply_saved_config(ui: &Rc<PanelUi>, incoming: Config) {
+    let previous = ui.config.borrow().clone();
+    let saved = match crate::config::save(&ui.config_path, &incoming) {
+        Ok(clean) => clean,
+        Err(err) => {
+            set_notice(ui, &format!("no se pudo guardar ajustes ({err})"));
+            return;
+        }
+    };
+    let grid_changed = previous.grid.rows != saved.grid.rows
+        || previous.grid.cols != saved.grid.cols
+        || previous.grid.cell_size != saved.grid.cell_size;
+    let dock_changed = previous.window.dock != saved.window.dock;
+    *ui.ink.borrow_mut() = InkCollector::from_config(&saved.ink);
+    *ui.recognizer.borrow_mut() = StrokeRecognizer::from_config(&saved.recognize);
+    *ui.config.borrow_mut() = saved;
+    if grid_changed {
+        let grid = Grid::from_config(&ui.config.borrow().grid);
+        let grid_w = grid.pixel_width() as i32 + PAD * 2;
+        let grid_h = grid.pixel_height() as i32 + PAD * 2;
+        ui.area.set_content_width(grid_w);
+        ui.area.set_content_height(grid_h);
+        *ui.grid.borrow_mut() = grid;
+        apply_mode(ui);
+    }
+    if dock_changed {
+        ui.placed.set(false);
+        let width = ui.window.width().max(1) as u32;
+        let height = ui.window.height().max(1) as u32;
+        apply_native_hints(&ui.window, &ui.config.borrow().window, width, height, true);
+        ui.placed.set(true);
+    } else {
+        reapply_window_hints(ui);
+    }
+    ui.area.queue_draw();
+    let ai_changed = previous.ai.enabled != ui.config.borrow().ai.enabled
+        || previous.ai.mode != ui.config.borrow().ai.mode
+        || previous.ibus.enabled != ui.config.borrow().ibus.enabled;
+    if ai_changed {
+        set_notice(ui, "ajustes guardados; IA e IBus se aplican al reiniciar");
+    } else {
+        set_notice(ui, "ajustes guardados");
+    }
+}
+
+fn open_settings(ui: &Rc<PanelUi>) {
+    if let Some(existing) = ui.settings_window.borrow().clone() {
+        existing.present();
+        set_notice(ui, "ajustes abiertos");
+        return;
+    }
+    let ui_save = Rc::clone(ui);
+    let ui_close = Rc::clone(ui);
+    let window = crate::settings::open(&ui.window, ui.config.borrow().clone(), move |config| {
+        apply_saved_config(&ui_save, config);
+    });
+    window.connect_close_request(move |_| {
+        ui_close.settings_window.borrow_mut().take();
+        glib::Propagation::Proceed
+    });
+    *ui.settings_window.borrow_mut() = Some(window);
+    set_notice(ui, "ajustes abiertos");
 }
 
 fn build_train_controls(ui: &Rc<PanelUi>) {
@@ -797,9 +974,23 @@ fn build_train_controls(ui: &Rc<PanelUi>) {
     }
     ui.train_box.append(&buttons);
 
+    let settings = gtk::Button::with_label("Ajustes");
+    settings.set_focusable(false);
+    settings.set_halign(gtk::Align::Start);
+    settings.set_margin_start(PAD);
+    settings.connect_clicked({
+        let ui = Rc::clone(ui);
+        move |_| open_settings(&ui)
+    });
+    ui.train_box.append(&settings);
+
     save.connect_clicked({
         let ui = Rc::clone(ui);
-        move |_| commit_current_sample(&ui)
+        move |_| {
+            if accept_action(&ui) {
+                commit_current_sample(&ui);
+            }
+        }
     });
     clear.connect_clicked({
         let ui = Rc::clone(ui);
@@ -811,6 +1002,9 @@ fn build_train_controls(ui: &Rc<PanelUi>) {
     next.connect_clicked({
         let ui = Rc::clone(ui);
         move |_| {
+            if !accept_action(&ui) {
+                return;
+            }
             ui.trainer.borrow_mut().next_char();
             clear_training_ink(&ui);
             refresh_prompt(&ui);
@@ -847,16 +1041,55 @@ fn build_write_controls(ui: &Rc<PanelUi>) {
         move |_| begin_send(&ui, false)
     });
     ui.write_box.append(&enter);
+
+    let clear = gtk::Button::with_label("Limpiar");
+    clear.set_focusable(false);
+    clear.connect_clicked({
+        let ui = Rc::clone(ui);
+        move |_| clear_writing(&ui)
+    });
+    ui.write_box.append(&clear);
+
+    let back = gtk::Button::with_label("Retroceso");
+    back.set_focusable(false);
+    back.connect_clicked({
+        let ui = Rc::clone(ui);
+        move |_| {
+            if accept_action(&ui) {
+                backspace_writing(&ui);
+            }
+        }
+    });
+    ui.write_box.append(&back);
+
+    let keyboard = gtk::Button::with_label("Teclado");
+    keyboard.set_focusable(false);
+    keyboard.connect_clicked({
+        let ui = Rc::clone(ui);
+        move |_| enter_keyboard_mode(&ui)
+    });
+    ui.write_box.append(&keyboard);
+
+    let settings = gtk::Button::with_label("Ajustes");
+    settings.set_focusable(false);
+    settings.connect_clicked({
+        let ui = Rc::clone(ui);
+        move |_| open_settings(&ui)
+    });
+    ui.write_box.append(&settings);
 }
 
 fn mode_extra(train: bool) -> i32 {
-    if train { 188 } else { 72 }
+    if train { 224 } else { 72 }
 }
 
 fn apply_mode(ui: &PanelUi) {
     let train = ui.train_mode.get();
+    let keyboard = ui.keyboard_mode.get() && !train;
     ui.train_box.set_visible(train);
-    ui.write_box.set_visible(!train);
+    ui.write_box.set_visible(!train && !keyboard);
+    ui.keyboard_box.set_visible(keyboard);
+    ui.area.set_visible(!keyboard);
     let (grid_w, grid_h) = {
         let grid = ui.grid.borrow();
         (
@@ -864,12 +1097,20 @@ fn apply_mode(ui: &PanelUi) {
             grid.pixel_height() as i32 + PAD * 2,
         )
     };
-    let width = ui.window.width().max(grid_w).max(640);
-    ui.window
-        .set_default_size(width, grid_h + mode_extra(train));
+    if ui.window.width() <= 1 || ui.window.height() <= 1 {
+        let width = grid_w.max(640);
+        let height = if keyboard {
+            292
+        } else {
+            grid_h + mode_extra(train)
+        };
+        ui.window.set_default_size(width, height);
+    }
     if train {
         refresh_prompt(ui);
         set_notice(ui, "modo entrenamiento");
+    } else if keyboard {
+        set_notice(ui, "modo teclado");
     } else {
         set_notice(ui, "modo escritura");
     }
@@ -882,8 +1123,264 @@ fn refresh_prompt(ui: &PanelUi) {
         "Entrenar «{}» · {} muestra(s) · mínimo {}",
         trainer.current,
         trainer.samples_of_current(),
-        ui.config.train.min_samples_per_char
+        ui.config.borrow().train.min_samples_per_char
     ));
+}
+
+fn build_keyboard(ui: &Rc<PanelUi>) {
+    for row_caps in crate::keyboard::rows() {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        for cap in row_caps {
+            let button = gtk::Button::with_label(&ui.keyboard.borrow().label(*cap));
+            button.set_focusable(false);
+            button.set_hexpand(true);
+            if matches!(cap, KeyCap::Space) {
+                button.set_hexpand(true);
+            }
+            bind_key_button(&button, Rc::clone(ui), *cap);
+            row.append(&button);
+            ui.keyboard_keys.borrow_mut().push((button, *cap));
+        }
+        ui.keyboard_box.append(&row);
+    }
+
+    let settings = gtk::Button::with_label("Ajustes");
+    settings.set_focusable(false);
+    settings.set_halign(gtk::Align::Start);
+    settings.connect_clicked({
+        let ui = Rc::clone(ui);
+        move |_| open_settings(&ui)
+    });
+    ui.keyboard_box.append(&settings);
+}
+
+fn bind_key_button(button: &gtk::Button, ui: Rc<PanelUi>, cap: KeyCap) {
+    button.connect_clicked(move |_| {
+        if !accept_key(&ui, cap) {
+            return;
+        }
+        handle_key(&ui, cap);
+    });
+}
+
+fn accept_key(ui: &PanelUi, cap: KeyCap) -> bool {
+    let now = Instant::now();
+    if let Some((prev, at)) = ui.last_key.get()
+        && prev == cap
+        && now.duration_since(at) < std::time::Duration::from_millis(100)
+    {
+        return false;
+    }
+    ui.last_key.set(Some((cap, now)));
+    true
+}
+
+fn handle_key(ui: &Rc<PanelUi>, cap: KeyCap) {
+    let output = ui.keyboard.borrow_mut().press(cap);
+    refresh_keyboard_labels(ui);
+    match output {
+        KeyOutput::None => {}
+        KeyOutput::Cells => leave_keyboard_mode(ui),
+        KeyOutput::Backspace => send_keyboard_special(ui, SpecialKey::Backspace),
+        KeyOutput::Enter => send_keyboard_special(ui, SpecialKey::Enter),
+        KeyOutput::Text(text) => send_keyboard_text(ui, &text),
+    }
+}
+
+fn refresh_keyboard_labels(ui: &PanelUi) {
+    let state = ui.keyboard.borrow();
+    for (button, cap) in ui.keyboard_keys.borrow().iter() {
+        button.set_label(&state.label(*cap));
+    }
+}
+
+fn enter_keyboard_mode(ui: &PanelUi) {
+    if ui.train_mode.get() {
+        return;
+    }
+    cancel_recognize_timer(ui);
+    ui.pending_cell.set(None);
+    ui.keyboard_mode.set(true);
+    ui.keyboard_password_ok.set(false);
+    *ui.keyboard.borrow_mut() = KeyboardState::default();
+    refresh_keyboard_labels(ui);
+    if let Some(engine) = ui.ibus.as_ref() {
+        engine.hide_preedit();
+    }
+    apply_mode(ui);
+}
+
+fn leave_keyboard_mode(ui: &PanelUi) {
+    ui.keyboard_mode.set(false);
+    apply_mode(ui);
+    sync_preedit(ui);
+}
+
+fn send_keyboard_text(ui: &Rc<PanelUi>, text: &str) {
+    send_keyboard_output(ui, Some(text.to_string()), None);
+}
+
+fn send_keyboard_special(ui: &Rc<PanelUi>, special: SpecialKey) {
+    send_keyboard_output(ui, None, Some(special));
+}
+
+fn send_keyboard_output(ui: &Rc<PanelUi>, text: Option<String>, special: Option<SpecialKey>) {
+    if ui.sending.get() {
+        return;
+    }
+    let dest = destination_xid(ui);
+    if ui.config.borrow().inject.refuse_password_hints
+        && dest != 0
+        && inject::password_hint(dest)
+        && !ui.keyboard_password_ok.get()
+    {
+        ask_password_then_key(ui, text, special);
+        return;
+    }
+    finish_keyboard_output(ui, text.as_deref(), special);
+}
+
+fn ask_password_then_key(ui: &Rc<PanelUi>, text: Option<String>, special: Option<SpecialKey>) {
+    set_notice(ui, "E-ENV-07: el destino parece un campo de clave");
+    let dialog = gtk::AlertDialog::builder()
+        .message("E-ENV-07: posible campo de contraseña")
+        .detail("¿Enviar teclas igual?")
+        .buttons(["Enviar", "Cancelar"])
+        .cancel_button(1)
+        .default_button(1)
+        .modal(true)
+        .build();
+    let ui_dialog = Rc::clone(ui);
+    dialog.choose(
+        Some(&ui.window),
+        None::<&gtk::gio::Cancellable>,
+        move |result| {
+            if result == Ok(0) {
+                ui_dialog.keyboard_password_ok.set(true);
+                finish_keyboard_output(&ui_dialog, text.as_deref(), special);
+            }
+        },
+    );
+}
+
+fn finish_keyboard_output(ui: &Rc<PanelUi>, text: Option<&str>, special: Option<SpecialKey>) {
+    ui.sending.set(true);
+    let report = if ibus_owns_text(ui) {
+        send_keyboard_ibus(ui, text, special)
+    } else {
+        let panel = panel_xid(&ui.window).unwrap_or(0);
+        if !ui.config.borrow().window.steal_focus {
+            restore_foreign_focus(&ui.last_foreign, &ui.window);
+        }
+        inject::deliver_key(
+            text,
+            special,
+            FocusSnapshot {
+                panel,
+                last_foreign: ui.last_foreign.get(),
+            },
+            &ui.config.borrow().inject,
+        )
+    };
+    set_notice(ui, &report.status_line());
+    ui.sending.set(false);
+    if !ui.config.borrow().window.steal_focus {
+        schedule_restore_focus(&ui.last_foreign, &ui.window);
+    }
+}
+
+fn send_keyboard_ibus(ui: &PanelUi, text: Option<&str>, special: Option<SpecialKey>) -> SendReport {
+    let Some(engine) = ui.ibus.as_ref() else {
+        return SendReport::failed(ErrorCode::Ib03, "no hay motor IBus");
+    };
+    if let Some(text) = text {
+        return match engine.commit(text) {
+            Ok(()) => SendReport {
+                outcome: inject::SendOutcome::Complete {
+                    chars: text.chars().count(),
+                },
+                notices: vec!["commit IBus".into()],
+                sink: Some("ibus"),
+            },
+            Err(err) => SendReport::failed(err.code, err.message),
+        };
+    }
+    let keyval = match special {
+        Some(SpecialKey::Backspace) => 0xff08,
+        Some(SpecialKey::Enter) => 0xff0d,
+        None => {
+            return SendReport::failed(ErrorCode::Env09, "no hay tecla para enviar");
+        }
+    };
+    match engine.forward_key(keyval) {
+        Ok(()) => SendReport {
+            outcome: inject::SendOutcome::Complete { chars: 1 },
+            notices: vec!["tecla IBus".into()],
+            sink: Some("ibus"),
+        },
+        Err(_) => {
+            let panel = panel_xid(&ui.window).unwrap_or(0);
+            inject::deliver_key(
+                None,
+                special,
+                FocusSnapshot {
+                    panel,
+                    last_foreign: ui.last_foreign.get(),
+                },
+                &ui.config.borrow().inject,
+            )
+        }
+    }
+}
+
+fn accept_action(ui: &PanelUi) -> bool {
+    let now = Instant::now();
+    if let Some(prev) = ui.last_action.get()
+        && now.duration_since(prev) < std::time::Duration::from_millis(350)
+    {
+        return false;
+    }
+    ui.last_action.set(Some(now));
+    true
+}
+
+fn clear_writing(ui: &PanelUi) {
+    cancel_recognize_timer(ui);
+    ui.grid.borrow_mut().clear_all();
+    ui.pending_cell.set(None);
+    ui.area.queue_draw();
+    sync_preedit(ui);
+    set_notice(ui, "cuadrícula limpia");
+}
+
+fn backspace_writing(ui: &PanelUi) {
+    cancel_recognize_timer(ui);
+    if ui.grid.borrow_mut().backspace() {
+        ui.pending_cell.set(None);
+        ui.area.queue_draw();
+        sync_preedit(ui);
+        set_notice(ui, "carácter borrado");
+    } else {
+        set_notice(ui, "E-EDI-01: no hay carácter para borrar");
+    }
+}
+
+fn delete_by_gesture(ui: &PanelUi, cell: usize) {
+    let occupied = ui
+        .grid
+        .borrow()
+        .cell(cell)
+        .is_some_and(|item| item.recognized.is_some() || item.has_ink());
+    if occupied {
+        cancel_recognize_timer(ui);
+        ui.grid.borrow_mut().clear_cell(cell);
+        ui.grid.borrow_mut().cursor = cell;
+        ui.pending_cell.set(None);
+        sync_preedit(ui);
+        set_notice(ui, "carácter borrado");
+    } else {
+        backspace_writing(ui);
+    }
 }
 
 fn clear_training_ink(ui: &PanelUi) {
@@ -901,7 +1398,7 @@ fn commit_current_sample(ui: &PanelUi) {
         Ok(count) => {
             ui.area.queue_draw();
             refresh_prompt(ui);
-            if ui.config.train.autosave {
+            if ui.config.borrow().train.autosave {
                 persist_profile(ui);
             }
             set_notice(ui, &format!("muestra guardada ({count})"));
@@ -936,7 +1433,7 @@ fn reset_current_char(ui: &PanelUi) {
     ui.trainer.borrow_mut().reset_char(ch);
     clear_training_ink(ui);
     refresh_prompt(ui);
-    if ui.config.train.autosave {
+    if ui.config.borrow().train.autosave {
         persist_profile(ui);
     }
 }
@@ -947,7 +1444,7 @@ fn persist_profile(ui: &PanelUi) -> bool {
         &profile,
         &ui.profile_path,
         &ui.backup_path,
-        ui.config.train.backup_on_save,
+        ui.config.borrow().train.backup_on_save,
     ) {
         Ok(()) => {
             ui.trainer.borrow_mut().dirty = false;
@@ -982,7 +1479,7 @@ fn destination_xid(ui: &PanelUi) -> u32 {
 }
 
 fn begin_send(ui: &Rc<PanelUi>, close_after: bool) {
-    if ui.train_mode.get() || ui.sending.get() {
+    if ui.train_mode.get() || ui.keyboard_mode.get() || ui.sending.get() {
         return;
     }
     ui.sending.set(true);
@@ -1003,7 +1500,10 @@ fn begin_send(ui: &Rc<PanelUi>, close_after: bool) {
         );
     }
 
-    let local = inject::prepare_text(&ui.grid.borrow().text(), ui.config.inject.trailing_space);
+    let local = inject::prepare_text(
+        &ui.grid.borrow().text(),
+        ui.config.borrow().inject.trailing_space,
+    );
     if local.trim().is_empty() {
         set_notice(ui, "E-ENV-09: no hay texto para enviar");
         ui.sending.set(false);
@@ -1021,13 +1521,13 @@ fn should_ask_ai(ui: &PanelUi, local: &str) -> bool {
     if !ui.ai.enabled() {
         return false;
     }
-    if ui.config.ai.trigger == "manual" {
+    if ui.config.borrow().ai.trigger == "manual" {
         return false;
     }
-    if ui.config.ai.only_if_low_confidence && ui.grid.borrow().doubtful_count() == 0 {
+    if ui.config.borrow().ai.only_if_low_confidence && ui.grid.borrow().doubtful_count() == 0 {
         return false;
     }
-    if local.chars().count() as u32 > ui.config.ai.max_chars {
+    if local.chars().count() as u32 > ui.config.borrow().ai.max_chars {
         set_notice(ui, "E-IA-11: texto largo; se omite la IA");
         return false;
     }
@@ -1077,7 +1577,7 @@ fn handle_suggestion(ui: &Rc<PanelUi>, local: String, suggestion: Suggestion, cl
         proceed_send(ui, local, close_after);
         return;
     }
-    if ui.config.ai.auto_apply {
+    if ui.config.borrow().ai.auto_apply {
         proceed_send(ui, suggestion.text, close_after);
         return;
     }
@@ -1110,7 +1610,7 @@ fn handle_suggestion(ui: &Rc<PanelUi>, local: String, suggestion: Suggestion, cl
 
 fn proceed_send(ui: &Rc<PanelUi>, text: String, close_after: bool) {
     let dest = destination_xid(ui);
-    if ui.config.inject.refuse_password_hints && dest != 0 && inject::password_hint(dest) {
+    if ui.config.borrow().inject.refuse_password_hints && dest != 0 && inject::password_hint(dest) {
         ask_password_then_send(ui, text, close_after);
         return;
     }
@@ -1146,7 +1646,7 @@ fn finish_send(ui: &Rc<PanelUi>, text: &str, close_after: bool) {
         commit_ibus(ui, text)
     } else {
         let panel = panel_xid(&ui.window).unwrap_or(0);
-        if !ui.config.window.steal_focus {
+        if !ui.config.borrow().window.steal_focus {
             restore_foreign_focus(&ui.last_foreign, &ui.window);
         }
         inject::deliver(
@@ -1155,7 +1655,7 @@ fn finish_send(ui: &Rc<PanelUi>, text: &str, close_after: bool) {
                 panel,
                 last_foreign: ui.last_foreign.get(),
             },
-            &ui.config.inject,
+            &ui.config.borrow().inject,
         )
     };
     if report.complete() {
@@ -1168,7 +1668,7 @@ fn finish_send(ui: &Rc<PanelUi>, text: &str, close_after: bool) {
     if close_after && report.complete() {
         ui.closing.set(true);
         ui.window.close();
-    } else if !ui.config.window.steal_focus {
+    } else if !ui.config.borrow().window.steal_focus {
         schedule_restore_focus(&ui.last_foreign, &ui.window);
     }
 }
@@ -1197,23 +1697,27 @@ fn sync_preedit(ui: &PanelUi) {
     let Some(engine) = ui.ibus.as_ref() else {
         return;
     };
-    if ui.train_mode.get() {
+    if ui.train_mode.get() || ui.keyboard_mode.get() {
         engine.hide_preedit();
         return;
     }
-    let text = inject::prepare_text(&ui.grid.borrow().text(), ui.config.inject.trailing_space);
+    let text = inject::prepare_text(
+        &ui.grid.borrow().text(),
+        ui.config.borrow().inject.trailing_space,
+    );
     engine.set_preedit(&text);
 }
 
 fn enter_train_mode(ui: &PanelUi) {
     cancel_recognize_timer(ui);
     ui.pending_cell.set(None);
+    ui.keyboard_mode.set(false);
     ui.train_mode.set(true);
     apply_mode(ui);
 }
 
 fn leave_train_mode(ui: &PanelUi) {
-    if ui.trainer.borrow().dirty && ui.config.train.autosave && !persist_profile(ui) {
+    if ui.trainer.borrow().dirty && ui.config.borrow().train.autosave && !persist_profile(ui) {
         return;
     }
     ui.train_mode.set(false);
@@ -1222,16 +1726,18 @@ fn leave_train_mode(ui: &PanelUi) {
 
 fn on_close_request(ui: &Rc<PanelUi>, window: &gtk::ApplicationWindow) -> glib::Propagation {
     if ui.closing.get() {
+        persist_geometry(ui);
         return glib::Propagation::Proceed;
     }
     if !ui.trainer.borrow().dirty {
-        if ui.train_mode.get() && ui.config.train.autosave {
+        if ui.train_mode.get() && ui.config.borrow().train.autosave {
             persist_profile(ui);
         }
         if !ui.train_mode.get() && ui.grid.borrow().has_pending_text() {
             ask_pending_text_on_close(ui, window);
             return glib::Propagation::Stop;
         }
+        persist_geometry(ui);
         return glib::Propagation::Proceed;
     }
 
@@ -1336,11 +1842,13 @@ fn set_notice(ui: &PanelUi, text: &str) {
         "Fase 10 · {} {}×{} · {} · IA {} · {}",
         if ui.train_mode.get() {
             "entrenamiento"
+        } else if ui.keyboard_mode.get() {
+            "teclado"
         } else {
             "escritura"
         },
-        ui.config.grid.cols,
-        ui.config.grid.rows,
+        ui.config.borrow().grid.cols,
+        ui.config.borrow().grid.rows,
         text,
         if ui.ai.enabled() { "activa" } else { "apagada" },
         ibus_label(ui)
@@ -1418,6 +1926,7 @@ fn apply_native_hints(
     hints: &crate::config::WindowConfig,
     width: u32,
     height: u32,
+    place: bool,
 ) {
     let Some(surface) = window.surface() else {
         return;
@@ -1437,6 +1946,7 @@ fn apply_native_hints(
                     y: hints.y,
                     width,
                     height,
+                    place,
                 },
             );
         }
@@ -1489,7 +1999,7 @@ fn draw_panel(cr: &gtk::cairo::Context, ui: &PanelUi) {
             cr.rectangle(x, y, size, size);
             cr.clip();
             for stroke in &cell.strokes {
-                draw_stroke(cr, stroke, &ui.config);
+                draw_stroke(cr, stroke, &ui.config.borrow());
             }
             if let Some(ch) = cell.recognized {
                 draw_recognized(cr, ch, x, y, size, cell.doubtful);
@@ -1511,7 +2021,7 @@ fn draw_panel(cr: &gtk::cairo::Context, ui: &PanelUi) {
             f64::from(y1 - y0),
         );
         cr.clip();
-        draw_stroke(cr, stroke, &ui.config);
+        draw_stroke(cr, stroke, &ui.config.borrow());
         let _ = cr.restore();
     }
 }

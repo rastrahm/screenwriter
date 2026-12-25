@@ -96,6 +96,23 @@ impl Grid {
         self.cells.get_mut(index)
     }
 
+    /// Ajusta el tamaño de celda y reescala la tinta ya dibujada.
+    pub fn scale_cells(&mut self, new_size: u32, pad: f32) {
+        let new_size = new_size.max(1);
+        if new_size == self.cell_size {
+            return;
+        }
+        let old_size = self.cell_size.max(1) as f32;
+        let new_size_f = new_size as f32;
+        let cols = self.cols.max(1) as usize;
+        for (index, cell) in self.cells.iter_mut().enumerate() {
+            for stroke in &mut cell.strokes {
+                scale_stroke(stroke, index, cols, old_size, new_size_f, pad);
+            }
+        }
+        self.cell_size = new_size;
+    }
+
     pub fn clear_cell(&mut self, index: usize) {
         if let Some(cell) = self.cells.get_mut(index) {
             cell.clear();
@@ -186,6 +203,36 @@ impl Grid {
         self.cursor = 0;
     }
 
+    /// Borra la celda actual si tiene contenido; si no, la anterior ocupada.
+    pub fn backspace(&mut self) -> bool {
+        let Some(index) = self.backspace_target() else {
+            return false;
+        };
+        self.clear_cell(index);
+        self.cursor = index;
+        true
+    }
+
+    fn backspace_target(&self) -> Option<usize> {
+        if self.cell_occupied(self.cursor) {
+            return Some(self.cursor);
+        }
+        (0..self.cursor)
+            .rev()
+            .find(|index| self.cell_occupied(*index))
+            .or_else(|| {
+                self.cells
+                    .iter()
+                    .rposition(|cell| cell.recognized.is_some() || cell.has_ink())
+            })
+    }
+
+    fn cell_occupied(&self, index: usize) -> bool {
+        self.cells
+            .get(index)
+            .is_some_and(|cell| cell.recognized.is_some() || cell.has_ink())
+    }
+
     /// Carácter reconocido de la celda anterior, para el contexto.
     pub fn prev_recognized(&self, index: usize) -> Option<char> {
         index
@@ -206,6 +253,26 @@ impl Grid {
         cell.clear_recognition();
         self.cursor = index;
         true
+    }
+}
+
+fn scale_stroke(
+    stroke: &mut Stroke,
+    index: usize,
+    cols: usize,
+    old_size: f32,
+    new_size: f32,
+    pad: f32,
+) {
+    let col = (index % cols) as f32;
+    let row = (index / cols) as f32;
+    let old_ox = pad + col * old_size;
+    let old_oy = pad + row * old_size;
+    let new_ox = pad + col * new_size;
+    let new_oy = pad + row * new_size;
+    for point in &mut stroke.points {
+        point.x = new_ox + (point.x - old_ox) / old_size * new_size;
+        point.y = new_oy + (point.y - old_oy) / old_size * new_size;
     }
 }
 
@@ -321,5 +388,52 @@ mod tests {
         grid.clear_all();
         assert_eq!(grid.text(), "");
         assert!(!grid.has_pending_text());
+    }
+
+    #[test]
+    fn retroceso_borra_celda_actual_o_anterior() {
+        let mut grid = Grid::new(1, 4, 48);
+        grid.apply_recognition(
+            0,
+            crate::recognize::Recognition {
+                best: Some('h'),
+                ..crate::recognize::Recognition::none()
+            },
+        );
+        grid.apply_recognition(
+            1,
+            crate::recognize::Recognition {
+                best: Some('o'),
+                ..crate::recognize::Recognition::none()
+            },
+        );
+        grid.cursor = 2;
+        assert!(grid.backspace());
+        assert_eq!(grid.text(), "h");
+        assert_eq!(grid.cursor, 1);
+        grid.cursor = 1;
+        assert!(grid.backspace());
+        assert_eq!(grid.text(), "");
+        assert!(!grid.backspace());
+    }
+
+    #[test]
+    fn reescalar_celda_mueve_la_tinta() {
+        let mut grid = Grid::new(1, 2, 48);
+        let mut stroke = Stroke::new(false);
+        stroke.points.push(Point {
+            x: 10.0 + 12.0,
+            y: 10.0 + 24.0,
+            pressure: 1.0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            t_ms: 0,
+        });
+        assert!(grid.push_stroke(0, stroke, 4));
+        grid.scale_cells(96, 10.0);
+        let point = grid.cell(0).unwrap().strokes[0].points[0];
+        assert_eq!(grid.cell_size, 96);
+        assert!((point.x - (10.0 + 24.0)).abs() < 0.01);
+        assert!((point.y - (10.0 + 48.0)).abs() < 0.01);
     }
 }

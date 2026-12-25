@@ -17,6 +17,8 @@ pub struct PanelHints<'a> {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    /// Si es falso, conserva la posición actual.
+    pub place: bool,
 }
 
 /// Origen de la ventana cliente respecto de la raíz X11.
@@ -110,16 +112,18 @@ fn apply_panel_hints_inner(
         send_state(&conn, root, xid, net_wm_state, skip_taskbar)?;
     }
 
-    let (dest_x, dest_y) = resolve_position(
-        screen.width_in_pixels,
-        screen.height_in_pixels,
-        dock,
-        x,
-        y,
-        width,
-        height,
-    );
-    conn.configure_window(xid, &ConfigureWindowAux::new().x(dest_x).y(dest_y))?;
+    if hints.place {
+        let (dest_x, dest_y) = resolve_position(
+            screen.width_in_pixels,
+            screen.height_in_pixels,
+            dock,
+            x,
+            y,
+            width,
+            height,
+        );
+        conn.configure_window(xid, &ConfigureWindowAux::new().x(dest_x).y(dest_y))?;
+    }
     conn.flush()?;
     Ok(())
 }
@@ -152,6 +156,24 @@ fn set_user_time(
         AtomEnum::CARDINAL,
         &[timestamp],
     )?;
+    Ok(())
+}
+
+/// Coloca un diálogo y lo deja encima, sin las pistas del panel.
+pub fn place_dialog(xid: u32, x: i32, y: i32) {
+    if let Err(err) = place_dialog_inner(xid, x, y) {
+        eprintln!("aviso: no se pudo colocar el diálogo ({err})");
+    }
+}
+
+fn place_dialog_inner(xid: u32, x: i32, y: i32) -> Result<(), Box<dyn std::error::Error>> {
+    let (conn, screen_num) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen_num].root;
+    conn.configure_window(xid, &ConfigureWindowAux::new().x(x).y(y))?;
+    let net_wm_state = intern(&conn, b"_NET_WM_STATE")?;
+    let state_above = intern(&conn, b"_NET_WM_STATE_ABOVE")?;
+    send_state(&conn, root, xid, net_wm_state, state_above)?;
+    conn.flush()?;
     Ok(())
 }
 

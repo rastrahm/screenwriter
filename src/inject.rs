@@ -218,6 +218,182 @@ pub fn session_is_wayland() -> bool {
     }
 }
 
+/// Tecla especial que no es un carácter imprimible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecialKey {
+    Backspace,
+    Enter,
+}
+
+/// Inyecta texto o una tecla especial en la ventana destino.
+pub fn deliver_key(
+    text: Option<&str>,
+    special: Option<SpecialKey>,
+    focus: FocusSnapshot,
+    config: &InjectConfig,
+) -> SendReport {
+    if text.is_none() && special.is_none() {
+        return SendReport::failed(ErrorCode::Env09, "no hay tecla para enviar");
+    }
+    if let Some(text) = text
+        && text.is_empty()
+    {
+        return SendReport::failed(ErrorCode::Env09, "no hay texto para enviar");
+    }
+
+    let mut notices = Vec::new();
+    let dest = match resolve_destination(focus) {
+        Ok(dest) => dest,
+        Err(report) => return report,
+    };
+    if dest.restored_focus {
+        notices.push(format!(
+            "{}: se devolvió el foco al destino",
+            ErrorCode::Env02
+        ));
+    }
+    if x11::active_window() != Some(dest.xid) {
+        x11::activate_window(dest.xid);
+        let settle = u64::from(config.delay_ms).max(20);
+        thread::sleep(Duration::from_millis(settle));
+    }
+
+    if let Some(special) = special {
+        return send_special(special, dest.xid, notices);
+    }
+
+    let Some(text) = text else {
+        return SendReport::failed(ErrorCode::Env09, "no hay texto para enviar");
+    };
+    let options = SendOptions {
+        delay_ms: config.delay_ms,
+        restore_clipboard: config.restore_clipboard,
+        dest: dest.xid,
+    };
+    let sinks = planned_sinks(&config.mode, &mut notices);
+    send_with_sinks(text, &options, sinks, notices, config.mode.as_str())
+}
+
+fn send_special(special: SpecialKey, dest: u32, mut notices: Vec<String>) -> SendReport {
+    let _ = dest;
+    let name = match special {
+        SpecialKey::Backspace => "BackSpace",
+        SpecialKey::Enter => "Return",
+    };
+    if !session_is_wayland() && binary_in_path("xdotool") && env::var_os("DISPLAY").is_some() {
+        let mut cmd = Command::new("xdotool");
+        cmd.args(["key", "--clearmodifiers", name]);
+        return match run_command(&mut cmd) {
+            Ok(()) => SendReport {
+                outcome: SendOutcome::Complete { chars: 1 },
+                notices,
+                sink: Some("xdotool"),
+            },
+            Err(message) => {
+                notices.push(format!("{}: {message}", ErrorCode::Env03));
+                send_special_ydotool(name, notices)
+            }
+        };
+    }
+    send_special_ydotool(name, notices)
+}
+
+fn send_special_ydotool(name: &str, mut notices: Vec<String>) -> SendReport {
+    if YdoToolSink.available() {
+        let mut cmd = Command::new("ydotool");
+        cmd.args(["key", name]);
+        return match run_command(&mut cmd) {
+            Ok(()) => SendReport {
+                outcome: SendOutcome::Complete { chars: 1 },
+                notices,
+                sink: Some("ydotool"),
+            },
+            Err(message) => SendReport {
+                outcome: SendOutcome::Failed {
+                    code: ErrorCode::Env04,
+                    message,
+                },
+                notices,
+                sink: Some("ydotool"),
+            },
+        };
+    }
+    notices.push(unavailable_notice("xdotool"));
+    SendReport {
+        outcome: SendOutcome::Failed {
+            code: ErrorCode::Env10,
+            message: "no hay vía para enviar la tecla".into(),
+        },
+        notices,
+        sink: None,
+    }
+}
+
+fn send_with_sinks(
+    text: &str,
+    options: &SendOptions,
+    sinks: Vec<Box<dyn TextSink>>,
+    mut notices: Vec<String>,
+    mode: &str,
+) -> SendReport {
+    if sinks.is_empty() {
+        let mut report = SendReport::failed(
+            ErrorCode::Env10,
+            "no hay vía de inyección disponible; el texto quedó en la cuadrícula",
+        );
+        report.notices = notices;
+        offer_clipboard_copy(text, &mut report);
+        return report;
+    }
+
+    let mut last_fail = None;
+    for sink in sinks {
+        if !sink.available() {
+            notices.push(unavailable_notice(sink.name()));
+            continue;
+        }
+        match sink.send(text, options) {
+            SendOutcome::Complete { chars } => {
+                if sink.name() == "clipboard" {
+                    notices.push(format!(
+                        "{}: se pegó desde el portapapeles",
+                        ErrorCode::Env08
+                    ));
+                }
+                return SendReport {
+                    outcome: SendOutcome::Complete { chars },
+                    notices,
+                    sink: Some(sink.name()),
+                };
+            }
+            SendOutcome::Partial { sent, total } => {
+                return SendReport {
+                    outcome: SendOutcome::Partial { sent, total },
+                    notices,
+                    sink: Some(sink.name()),
+                };
+            }
+            SendOutcome::Failed { code, message } => {
+                notices.push(format!("{code}: {message}"));
+                last_fail = Some((code, message));
+                if mode != "auto" {
+                    break;
+                }
+            }
+        }
+    }
+
+    let (code, message) =
+        last_fail.unwrap_or((ErrorCode::Env10, "el destino no recibió el texto".into()));
+    let mut report = SendReport {
+        outcome: SendOutcome::Failed { code, message },
+        notices,
+        sink: None,
+    };
+    offer_clipboard_copy(text, &mut report);
+    report
+}
+
 pub fn prepare_text(text: &str, trailing_space: bool) -> String {
     if trailing_space && !text.is_empty() && !text.ends_with(' ') {
         format!("{text} ")

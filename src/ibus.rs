@@ -88,6 +88,22 @@ impl EngineHandle {
         let _ = self.emit_preedit("", 0, false);
     }
 
+    /// Reenvía una tecla al cliente (Retroceso, Enter).
+    pub fn forward_key(&self, keyval: u32) -> Result<(), CommitError> {
+        if !self.owns_text() {
+            return Err(CommitError {
+                code: ErrorCode::Ib03,
+                message: "el motor IBus no tiene el foco".into(),
+            });
+        }
+        self.emit_forward_key(keyval, 0)
+            .and_then(|()| self.emit_forward_key(keyval, 1 << 30))
+            .map_err(|err| CommitError {
+                code: ErrorCode::Ib03,
+                message: err,
+            })
+    }
+
     /// Confirma el texto en el cliente IBus.
     pub fn commit(&self, text: &str) -> Result<(), CommitError> {
         if text.is_empty() {
@@ -120,6 +136,19 @@ impl EngineHandle {
             "org.freedesktop.IBus.Engine",
             "CommitText",
             &(value,),
+        )
+        .map_err(|err| err.to_string())
+    }
+
+    fn emit_forward_key(&self, keyval: u32, state: u32) -> Result<(), String> {
+        let conn = self.connection()?;
+        let path = self.engine_path()?;
+        conn.emit_signal(
+            None::<&str>,
+            path.as_str(),
+            "org.freedesktop.IBus.Engine",
+            "ForwardKeyEvent",
+            &(keyval, 0u32, state),
         )
         .map_err(|err| err.to_string())
     }
@@ -388,6 +417,14 @@ impl EngineIface {
 
     #[zbus(signal)]
     async fn commit_text(emitter: &SignalEmitter<'_>, text: Value<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn forward_key_event(
+        emitter: &SignalEmitter<'_>,
+        keyval: u32,
+        keycode: u32,
+        state: u32,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn update_preedit_text(

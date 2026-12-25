@@ -45,6 +45,8 @@ pub struct WindowConfig {
     pub opacity_idle: f32,
     pub x: i32,
     pub y: i32,
+    pub width: i32,
+    pub height: i32,
     pub remember_geometry: bool,
 }
 
@@ -166,6 +168,8 @@ impl Default for WindowConfig {
             opacity_idle: 1.0,
             x: -1,
             y: -1,
+            width: 0,
+            height: 0,
             remember_geometry: true,
         }
     }
@@ -376,6 +380,14 @@ fn recover_corrupt(path: &Path, mut warnings: Vec<Warning>, reason: String) -> C
         warnings,
         wrote_defaults: true,
     }
+}
+
+/// Valida y escribe `config.toml`.
+pub fn save(path: &Path, config: &Config) -> std::io::Result<Config> {
+    let mut clean = config.clone();
+    let _ = validate(&mut clean);
+    write_config(path, &clean)?;
+    Ok(clean)
 }
 
 fn write_config(path: &Path, config: &Config) -> std::io::Result<()> {
