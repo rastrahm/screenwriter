@@ -24,7 +24,7 @@ use crate::ink::{InkCollector, Point, PointerKind, Stroke, StrokeEnd};
 use crate::ipc::{PanelCmd, PrimaryInstance};
 use crate::keyboard::{KeyCap, KeyOutput, KeyboardState};
 use crate::profile;
-use crate::recognize::{RecognizeInput, Recognizer, StrokeRecognizer};
+use crate::recognize::{self, RecognizeInput, Recognizer};
 use crate::tablet::{self, TabletSample};
 use crate::train::{TrainError, Trainer};
 
@@ -35,7 +35,8 @@ struct PanelUi {
     grid: RefCell<Grid>,
     ink: RefCell<InkCollector>,
     trainer: RefCell<Trainer>,
-    recognizer: RefCell<StrokeRecognizer>,
+    recognizer: RefCell<Box<dyn Recognizer>>,
+    cnn_cache: PathBuf,
     ai: Arc<dyn AiAssist>,
     train_mode: Cell<bool>,
     keyboard_mode: Cell<bool>,
@@ -181,7 +182,12 @@ fn build_window(
         grid: RefCell::new(grid),
         ink: RefCell::new(InkCollector::from_config(&report.config.ink)),
         trainer: RefCell::new(trainer),
-        recognizer: RefCell::new(StrokeRecognizer::from_config(&report.config.recognize)),
+        recognizer: RefCell::new(recognize::make_recognizer(
+            &report.config.recognize,
+            &report.profile.profile,
+            Some(&recognize::cnn_cache_in(&report.paths.data_dir)),
+        )),
+        cnn_cache: recognize::cnn_cache_in(&report.paths.data_dir),
         ai: ai::choose_assist(&report.config).assist,
         train_mode: Cell::new(start_train),
         keyboard_mode: Cell::new(false),
@@ -680,7 +686,7 @@ fn recognize_cell(ui: &Rc<PanelUi>, index: usize) {
         profile: &profile,
         prev,
     });
-    if started.elapsed().as_millis() > 80 {
+    if started.elapsed().as_millis() > 150 {
         ui.grid.borrow_mut().apply_recognition(
             index,
             crate::recognize::Recognition {
@@ -843,6 +849,7 @@ fn fit_grid_to_area(ui: &PanelUi, width: i32, height: i32) {
     ui.ink
         .borrow_mut()
         .scale_current(old_size, cell, PAD as f32, cols);
+    ui.config.borrow_mut().grid.cell_size = cell;
     ui.area.queue_draw();
 }
 
@@ -862,9 +869,38 @@ fn persist_geometry(ui: &PanelUi) {
         config.window.y = y;
         config.window.width = ui.window.width().max(1);
         config.window.height = ui.window.height().max(1);
+        config.grid.cell_size = ui.grid.borrow().cell_size;
     }
     let snapshot = ui.config.borrow().clone();
     let _ = crate::config::save(&ui.config_path, &snapshot);
+}
+
+fn rebuild_recognizer(ui: &PanelUi) {
+    let profile = ui.trainer.borrow().profile.clone();
+    let cache = ui.cnn_cache.clone();
+    *ui.recognizer.borrow_mut() =
+        recognize::make_recognizer(&ui.config.borrow().recognize, &profile, Some(&cache));
+}
+
+fn apply_grid_size(ui: &PanelUi) {
+    let grid = Grid::from_config(&ui.config.borrow().grid);
+    let grid_w = grid.pixel_width() as i32 + PAD * 2;
+    let grid_h = grid.pixel_height() as i32 + PAD * 2;
+    ui.area.set_content_width(grid_w);
+    ui.area.set_content_height(grid_h);
+    *ui.grid.borrow_mut() = grid;
+    apply_mode(ui);
+    let extra = mode_extra(ui.train_mode.get());
+    let width = grid_w.max(360) as u32;
+    let height = if ui.keyboard_mode.get() && !ui.train_mode.get() {
+        292
+    } else {
+        (grid_h + extra).max(120) as u32
+    };
+    ui.window.set_default_size(width as i32, height as i32);
+    if let Some(xid) = panel_xid(&ui.window) {
+        crate::x11::resize_window(xid, width, height);
+    }
 }
 
 fn apply_saved_config(ui: &Rc<PanelUi>, incoming: Config) {
@@ -881,16 +917,10 @@ fn apply_saved_config(ui: &Rc<PanelUi>, incoming: Config) {
         || previous.grid.cell_size != saved.grid.cell_size;
     let dock_changed = previous.window.dock != saved.window.dock;
     *ui.ink.borrow_mut() = InkCollector::from_config(&saved.ink);
-    *ui.recognizer.borrow_mut() = StrokeRecognizer::from_config(&saved.recognize);
     *ui.config.borrow_mut() = saved;
+    rebuild_recognizer(ui);
     if grid_changed {
-        let grid = Grid::from_config(&ui.config.borrow().grid);
-        let grid_w = grid.pixel_width() as i32 + PAD * 2;
-        let grid_h = grid.pixel_height() as i32 + PAD * 2;
-        ui.area.set_content_width(grid_w);
-        ui.area.set_content_height(grid_h);
-        *ui.grid.borrow_mut() = grid;
-        apply_mode(ui);
+        apply_grid_size(ui);
     }
     if dock_changed {
         ui.placed.set(false);
@@ -1721,6 +1751,7 @@ fn leave_train_mode(ui: &PanelUi) {
         return;
     }
     ui.train_mode.set(false);
+    rebuild_recognizer(ui);
     apply_mode(ui);
 }
 

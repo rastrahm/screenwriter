@@ -2,7 +2,9 @@
 
 pub mod ai;
 pub mod app;
+pub mod cnn;
 pub mod config;
+pub mod dollar;
 pub mod error;
 pub mod grid;
 pub mod ibus;

@@ -6,7 +6,11 @@
 //! contexto de letra). El resultado es un carácter, una confianza 0–100 y
 //! una lista de candidatos.
 
+use std::path::Path;
+
+use crate::cnn::{self, CnnRecognizer};
 use crate::config::RecognizeConfig;
+use crate::dollar::PnRecognizer;
 use crate::ink::Stroke;
 use crate::profile::{Profile, Sample};
 
@@ -55,6 +59,73 @@ pub struct RecognizeInput<'a> {
 pub trait Recognizer {
     fn name(&self) -> &'static str;
     fn recognize(&self, input: RecognizeInput<'_>) -> Recognition;
+}
+
+/// Arma el motor pedido en `recognize.backend`.
+pub fn make_recognizer(
+    config: &RecognizeConfig,
+    profile: &Profile,
+    cnn_cache: Option<&Path>,
+) -> Box<dyn Recognizer> {
+    match config.backend.as_str() {
+        "pn" => Box::new(PnRecognizer::from_config(config)),
+        "cnn" => Box::new(CnnRecognizer::from_profile(config, profile, cnn_cache)),
+        _ => Box::new(StrokeRecognizer::from_config(config)),
+    }
+}
+
+pub(crate) fn samples_to_compare(profile: &Profile, samples_max: u32) -> Vec<&Sample> {
+    let mut out = Vec::new();
+    let mut seen: Vec<(char, u32)> = Vec::new();
+    for sample in profile.samples.iter().rev() {
+        let count = seen
+            .iter_mut()
+            .find(|(ch, _)| *ch == sample.ch)
+            .map(|(_, n)| n);
+        match count {
+            Some(n) if *n >= samples_max => continue,
+            Some(n) => *n += 1,
+            None => seen.push((sample.ch, 1)),
+        }
+        out.push(sample);
+    }
+    out
+}
+
+pub(crate) fn finish_candidates(
+    mut best_for_char: Vec<(char, u32)>,
+    candidates: u32,
+    low_confidence: u32,
+    min_strength: u32,
+) -> Recognition {
+    best_for_char.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let candidates: Vec<Candidate> = best_for_char
+        .into_iter()
+        .take(candidates as usize)
+        .map(|(ch, confidence)| Candidate { ch, confidence })
+        .collect();
+    let Some(first) = candidates.first() else {
+        return Recognition {
+            doubtful: true,
+            ..Recognition::none()
+        };
+    };
+    let second = candidates.get(1).map(|c| c.confidence).unwrap_or(0);
+    let strength = first.confidence.saturating_sub(second);
+    let doubtful = first.confidence < low_confidence || strength < min_strength;
+    Recognition {
+        best: Some(first.ch),
+        confidence: first.confidence,
+        strength,
+        doubtful,
+        empty_profile: false,
+        candidates,
+    }
+}
+
+/// Caché de la CNN junto a los datos del usuario.
+pub fn cnn_cache_in(data_dir: &Path) -> std::path::PathBuf {
+    cnn::cache_path(data_dir)
 }
 
 /// Motor de la fase A: compara la tinta con las muestras del perfil.
@@ -153,24 +224,6 @@ impl Recognizer for StrokeRecognizer {
             candidates,
         }
     }
-}
-
-fn samples_to_compare(profile: &Profile, samples_max: u32) -> Vec<&Sample> {
-    let mut out = Vec::new();
-    let mut seen: Vec<(char, u32)> = Vec::new();
-    for sample in profile.samples.iter().rev() {
-        let count = seen
-            .iter_mut()
-            .find(|(ch, _)| *ch == sample.ch)
-            .map(|(_, n)| n);
-        match count {
-            Some(n) if *n >= samples_max => continue,
-            Some(n) => *n += 1,
-            None => seen.push((sample.ch, 1)),
-        }
-        out.push(sample);
-    }
-    out
 }
 
 /// Carácter ya normalizado: origen en el centro de la caja y lado mayor = 1.
