@@ -451,7 +451,7 @@ fn validate(config: &mut Config) -> Vec<Warning> {
         &mut config.grid.cell_size,
         defaults.grid.cell_size,
         32,
-        96,
+        192,
         "grid.cell_size",
         &mut warnings,
     );
@@ -506,7 +506,7 @@ fn validate(config: &mut Config) -> Vec<Warning> {
     check_enum(
         &mut config.recognize.backend,
         &defaults.recognize.backend,
-        &["strokes"],
+        &["strokes", "pn", "cnn"],
         "recognize.backend",
         &mut warnings,
     );

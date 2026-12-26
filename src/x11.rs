@@ -159,6 +159,29 @@ fn set_user_time(
     Ok(())
 }
 
+/// Cambia el tamaño de una ventana ya mapeada.
+pub fn resize_window(xid: u32, width: u32, height: u32) {
+    if let Err(err) = resize_window_inner(xid, width, height) {
+        eprintln!("aviso: no se pudo cambiar el tamaño ({err})");
+    }
+}
+
+fn resize_window_inner(
+    xid: u32,
+    width: u32,
+    height: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (conn, _) = x11rb::connect(None)?;
+    conn.configure_window(
+        xid,
+        &ConfigureWindowAux::new()
+            .width(width.max(1))
+            .height(height.max(1)),
+    )?;
+    conn.flush()?;
+    Ok(())
+}
+
 /// Coloca un diálogo y lo deja encima, sin las pistas del panel.
 pub fn place_dialog(xid: u32, x: i32, y: i32) {
     if let Err(err) = place_dialog_inner(xid, x, y) {

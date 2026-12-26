@@ -41,7 +41,7 @@ pub fn open(
 
     let rows = spin(config.grid.rows as f64, 1.0, 6.0, 1.0);
     let cols = spin(config.grid.cols as f64, 4.0, 32.0, 1.0);
-    let cell_size = spin(config.grid.cell_size as f64, 32.0, 96.0, 1.0);
+    let cell_size = spin(config.grid.cell_size as f64, 32.0, 192.0, 1.0);
     let recognize_ms = spin(
         config.grid.recognize_on_pen_up_ms as f64,
         80.0,
@@ -74,10 +74,14 @@ pub fn open(
         Some(&gtk::Label::new(Some("Tinta"))),
     );
 
+    let backend_values = ["strokes", "pn", "cnn"];
+    let backend_labels = ["Actual", "$P / $N", "CNN de caracteres"];
+    let backend = combo_labeled(&backend_values, &backend_labels, &config.recognize.backend);
     let low_confidence = spin(config.recognize.low_confidence as f64, 1.0, 99.0, 1.0);
     let candidates = spin(config.recognize.candidates as f64, 2.0, 10.0, 1.0);
     notebook.append_page(
         &page(&[
+            row("Método", backend.clone().upcast()),
             row("Confianza baja (%)", low_confidence.clone().upcast()),
             row("Candidatos", candidates.clone().upcast()),
         ]),
@@ -138,6 +142,7 @@ pub fn open(
         next.ink.min_stroke_length_px = min_length.value_as_int() as u32;
         next.tablet.allow_mouse = allow_mouse.is_active();
         next.tablet.prefer_pen = prefer_pen.is_active();
+        next.recognize.backend = combo_value(&backend, &backend_values);
         next.recognize.low_confidence = low_confidence.value_as_int() as u32;
         next.recognize.candidates = candidates.value_as_int() as u32;
         next.inject.mode = combo_value(&inject_mode, &inject_values);
@@ -231,7 +236,11 @@ fn spin(value: f64, min: f64, max: f64, step: f64) -> gtk::SpinButton {
 }
 
 fn combo(values: &[&str], current: &str) -> gtk::DropDown {
-    let list = gtk::StringList::new(values);
+    combo_labeled(values, values, current)
+}
+
+fn combo_labeled(values: &[&str], labels: &[&str], current: &str) -> gtk::DropDown {
+    let list = gtk::StringList::new(labels);
     let dropdown = gtk::DropDown::new(Some(list), None::<gtk::Expression>);
     if let Some(index) = values.iter().position(|value| *value == current) {
         dropdown.set_selected(index as u32);
